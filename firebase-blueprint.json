@@ -1,0 +1,222 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile and NEXORA AI preferences stored per user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "responseStyle": {
+          "type": "string",
+          "enum": ["balanced", "concise", "detailed"]
+        },
+        "customInstructions": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "voiceName": {
+          "type": "string",
+          "enum": ["Zephyr", "Puck", "Charon", "Kore", "Fenrir", "Aoede"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "displayName", "responseStyle", "customInstructions", "voiceName", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "A single isolated NEXORA AI conversation owned by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "lastMessagePreview": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "messageCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "title", "lastMessagePreview", "messageCount", "createdAt", "updatedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "An individual message strictly belonging to a parent conversation.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "conversationId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"]
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 32000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "conversationId", "role", "content", "createdAt"]
+    },
+    "GeneratedImageMetadata": {
+      "title": "GeneratedImageMetadata",
+      "description": "Metadata for an AI-generated or edited image belonging to a conversation.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "conversationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "prompt": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "style": {
+          "type": "string",
+          "enum": ["photorealistic", "cinematic", "anime", "3d", "illustration", "logo", "watercolor", "poster"]
+        },
+        "aspectRatio": {
+          "type": "string",
+          "enum": ["1:1", "16:9", "9:16", "4:3", "3:4"]
+        },
+        "mode": { "type": "string", "enum": ["generate", "edit"] },
+        "mimeType": { "type": "string", "pattern": "^image/(png|jpeg|webp|gif)$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "conversationId", "prompt", "style", "aspectRatio", "mode", "mimeType", "createdAt"]
+    },
+    "McpServer": {
+      "title": "McpServer",
+      "description": "User-configured MCP server endpoint metadata (no credentials stored).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "url": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 512,
+          "pattern": "^https?://.+"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "url", "createdAt", "updatedAt"]
+    },
+    "ProviderConfig": {
+      "title": "ProviderConfig",
+      "description": "Administrator AI router configuration metadata per provider (no API keys or secrets stored).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "providerId": { "type": "string", "enum": ["claude", "openai", "gemini"] },
+        "enabled": { "type": "boolean" },
+        "priority": { "type": "integer" },
+        "model": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "spendingLimitUsd": { "type": "number" },
+        "autoSwitch": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "providerId", "enabled", "priority", "model", "spendingLimitUsd", "autoSwitch", "updatedAt"]
+    },
+    "ProviderUsage": {
+      "title": "ProviderUsage",
+      "description": "Usage statistics and health snapshot metadata per AI provider (no secrets or raw prompts).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "providerId": { "type": "string", "enum": ["claude", "openai", "gemini"] },
+        "model": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "requestCount": { "type": "integer" },
+        "inputTokens": { "type": "integer" },
+        "outputTokens": { "type": "integer" },
+        "estimatedCostUsd": { "type": "number" },
+        "health": { "type": "string", "enum": ["healthy", "degraded", "cooldown", "exhausted", "invalid_key", "permission_error", "unsupported_model", "unconfigured", "disabled"] },
+        "lastError": { "type": "string", "maxLength": 280 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "providerId", "model", "requestCount", "inputTokens", "outputTokens", "estimatedCostUsd", "health", "lastError", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Owner-only user profile and NEXORA AI settings."
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": { "$ref": "Conversation" },
+      "description": "Owner-only conversation records sorted by updatedAt descending."
+    },
+    "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "Message" },
+      "description": "Owner-only message documents isolated under their parent conversation."
+    },
+    "/users/{userId}/conversations/{conversationId}/generatedImages/{imageId}": {
+      "schema": { "$ref": "GeneratedImageMetadata" },
+      "description": "Owner-only metadata for generated and edited images."
+    },
+    "/users/{userId}/mcpServers/{serverId}": {
+      "schema": { "$ref": "McpServer" },
+      "description": "Owner-only MCP server endpoint definitions without stored secrets."
+    },
+    "/users/{userId}/providerConfig/{providerId}": {
+      "schema": { "$ref": "ProviderConfig" },
+      "description": "Owner-only AI router provider configuration metadata (no API keys)."
+    },
+    "/users/{userId}/providerUsage/{providerId}": {
+      "schema": { "$ref": "ProviderUsage" },
+      "description": "Owner-only AI router usage statistics and health snapshots."
+    }
+  }
+}

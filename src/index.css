@@ -1,0 +1,604 @@
+@import "tailwindcss";
+
+:root {
+  /* Official NEXORA AI Design Tokens */
+  --nexora-bg: #1D1015;
+  --nexora-surface: #421B29;
+  --nexora-accent: #702B40;
+  --nexora-highlight: #A64C61;
+  --nexora-icon: #D28B96;
+  --nexora-border: #D28B96;
+  --nexora-text: #F1DDE0;
+
+  /* RGB channels for translucent glass composition */
+  --nexora-bg-rgb: 29, 16, 21;
+  --nexora-surface-rgb: 66, 27, 41;
+  --nexora-accent-rgb: 112, 43, 64;
+  --nexora-highlight-rgb: 166, 76, 97;
+  --nexora-icon-rgb: 210, 139, 150;
+  --nexora-text-rgb: 241, 221, 224;
+
+  /* Android-friendly responsive blur scale */
+  --nexora-blur-sm: 12px;
+  --nexora-blur-md: 16px;
+  --nexora-blur-lg: 20px;
+}
+
+@media (min-width: 768px) {
+  :root {
+    --nexora-blur-sm: 16px;
+    --nexora-blur-md: 22px;
+    --nexora-blur-lg: 28px;
+  }
+}
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "Manrope", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-canvas: #1D1015;
+  --color-surface: #421B29;
+  --color-accent: #702B40;
+  --color-highlight: #A64C61;
+  --color-icon: #D28B96;
+  --color-ink: #F1DDE0;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    height: 100dvh;
+    margin: 0;
+    padding: 0;
+    background-color: var(--nexora-bg);
+    color: var(--nexora-text);
+    font-family: var(--font-sans);
+    overflow: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+/* Dark Burgundy Ambient Glass Canvas anchored on #1D1015 */
+.nexora-backdrop {
+  background-color: var(--nexora-bg);
+  background-image:
+    radial-gradient(62% 48% at 50% 34%, rgba(var(--nexora-highlight-rgb), 0.16) 0%, rgba(var(--nexora-accent-rgb), 0.08) 42%, transparent 72%),
+    radial-gradient(48% 40% at 14% 12%, rgba(var(--nexora-icon-rgb), 0.08) 0%, transparent 66%),
+    radial-gradient(46% 42% at 88% 88%, rgba(var(--nexora-surface-rgb), 0.42) 0%, transparent 68%);
+}
+
+/* Burgundy Liquid Glass Surfaces (tuned for low-RAM Android smoothness) */
+.nexora-glass {
+  background: linear-gradient(
+    180deg,
+    rgba(var(--nexora-surface-rgb), 0.62) 0%,
+    rgba(var(--nexora-bg-rgb), 0.72) 100%
+  );
+  backdrop-filter: blur(var(--nexora-blur-md)) saturate(135%);
+  -webkit-backdrop-filter: blur(var(--nexora-blur-md)) saturate(135%);
+  border: 1px solid rgba(var(--nexora-icon-rgb), 0.22);
+  box-shadow:
+    inset 0 1px 0 rgba(var(--nexora-text-rgb), 0.14),
+    inset 0 -1px 0 rgba(var(--nexora-bg-rgb), 0.32),
+    0 10px 28px rgba(var(--nexora-bg-rgb), 0.56);
+}
+
+.nexora-glass-strong {
+  background: linear-gradient(
+    180deg,
+    rgba(var(--nexora-surface-rgb), 0.88) 0%,
+    rgba(var(--nexora-bg-rgb), 0.92) 100%
+  );
+  backdrop-filter: blur(var(--nexora-blur-lg)) saturate(140%);
+  -webkit-backdrop-filter: blur(var(--nexora-blur-lg)) saturate(140%);
+  border: 1px solid rgba(var(--nexora-icon-rgb), 0.26);
+  box-shadow:
+    inset 0 1px 0 rgba(var(--nexora-text-rgb), 0.16),
+    inset 0 -1px 0 rgba(var(--nexora-bg-rgb), 0.36),
+    0 16px 40px rgba(var(--nexora-bg-rgb), 0.68);
+}
+
+.nexora-glass-header {
+  background: linear-gradient(
+    180deg,
+    rgba(var(--nexora-bg-rgb), 0.78) 0%,
+    rgba(var(--nexora-bg-rgb), 0.34) 72%,
+    transparent 100%
+  );
+  backdrop-filter: blur(var(--nexora-blur-sm)) saturate(130%);
+  -webkit-backdrop-filter: blur(var(--nexora-blur-sm)) saturate(130%);
+  border-bottom: 1px solid rgba(var(--nexora-icon-rgb), 0.16);
+}
+
+.nexora-glass-pill {
+  background: linear-gradient(
+    180deg,
+    rgba(var(--nexora-surface-rgb), 0.72) 0%,
+    rgba(var(--nexora-bg-rgb), 0.68) 100%
+  );
+  backdrop-filter: blur(var(--nexora-blur-md)) saturate(135%);
+  -webkit-backdrop-filter: blur(var(--nexora-blur-md)) saturate(135%);
+  border: 1px solid rgba(var(--nexora-icon-rgb), 0.28);
+  box-shadow:
+    inset 0 1px 0 rgba(var(--nexora-text-rgb), 0.18),
+    inset 0 -1px 0 rgba(var(--nexora-bg-rgb), 0.34),
+    0 6px 20px rgba(var(--nexora-bg-rgb), 0.44);
+}
+
+.nexora-glass-card {
+  background: linear-gradient(
+    165deg,
+    rgba(var(--nexora-surface-rgb), 0.68) 0%,
+    rgba(var(--nexora-bg-rgb), 0.72) 100%
+  );
+  backdrop-filter: blur(var(--nexora-blur-md)) saturate(130%);
+  -webkit-backdrop-filter: blur(var(--nexora-blur-md)) saturate(130%);
+  border: 1px solid rgba(var(--nexora-icon-rgb), 0.22);
+  box-shadow:
+    inset 0 1px 0 rgba(var(--nexora-text-rgb), 0.12),
+    0 8px 24px rgba(var(--nexora-bg-rgb), 0.44);
+}
+
+/* Solid translucent user bubble anchored on #702B40 */
+.nexora-user-bubble {
+  background: linear-gradient(
+    145deg,
+    rgba(var(--nexora-accent-rgb), 0.96) 0%,
+    rgba(var(--nexora-surface-rgb), 0.94) 100%
+  );
+  backdrop-filter: blur(var(--nexora-blur-sm)) saturate(130%);
+  -webkit-backdrop-filter: blur(var(--nexora-blur-sm)) saturate(130%);
+  border: 1px solid rgba(var(--nexora-icon-rgb), 0.38);
+  box-shadow:
+    inset 0 1px 0 rgba(var(--nexora-text-rgb), 0.18),
+    0 8px 22px rgba(var(--nexora-bg-rgb), 0.46);
+}
+
+/* Primary Action Accent Button anchored on #702B40 */
+.nexora-accent-button {
+  background: linear-gradient(135deg, #A64C61 0%, #702B40 58%, #421B29 100%);
+  color: var(--nexora-text);
+  border: 1px solid rgba(var(--nexora-icon-rgb), 0.48);
+  box-shadow:
+    inset 0 1px 0 rgba(var(--nexora-text-rgb), 0.28),
+    0 6px 18px rgba(var(--nexora-accent-rgb), 0.42);
+}
+
+.nexora-accent-button:hover {
+  filter: brightness(1.09);
+}
+
+/* Signature Circular Highlight LIVE Audio-Waveform Button (#A64C61) */
+.nexora-live-button {
+  position: relative;
+  background: radial-gradient(
+    circle at 32% 24%,
+    #D28B96 0%,
+    #A64C61 40%,
+    #702B40 78%,
+    #421B29 100%
+  );
+  border: 1px solid rgba(var(--nexora-text-rgb), 0.45);
+  box-shadow:
+    inset 0 1.5px 2px rgba(var(--nexora-text-rgb), 0.44),
+    inset 0 -3px 6px rgba(var(--nexora-bg-rgb), 0.45),
+    0 6px 20px rgba(var(--nexora-highlight-rgb), 0.48);
+}
+
+.nexora-live-button::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 6px;
+  right: 6px;
+  height: 38%;
+  border-radius: 9999px;
+  background: linear-gradient(
+    180deg,
+    rgba(var(--nexora-text-rgb), 0.36) 0%,
+    rgba(var(--nexora-text-rgb), 0.03) 100%
+  );
+  pointer-events: none;
+}
+
+.nexora-live-button:hover {
+  filter: brightness(1.08);
+  box-shadow:
+    inset 0 1.5px 2px rgba(var(--nexora-text-rgb), 0.52),
+    inset 0 -3px 6px rgba(var(--nexora-bg-rgb), 0.36),
+    0 8px 24px rgba(var(--nexora-highlight-rgb), 0.62);
+}
+
+/* Reusable semantic utility helpers */
+.nexora-input {
+  background-color: rgba(var(--nexora-bg-rgb), 0.48);
+  border: 1px solid rgba(var(--nexora-icon-rgb), 0.28);
+  color: var(--nexora-text);
+}
+
+.nexora-input::placeholder {
+  color: rgba(var(--nexora-icon-rgb), 0.68);
+}
+
+.nexora-input:focus {
+  border-color: var(--nexora-highlight);
+  outline: none;
+}
+
+.nexora-select-option {
+  background-color: var(--nexora-bg);
+  color: var(--nexora-text);
+}
+
+.nexora-nav-active {
+  background-color: var(--nexora-accent);
+  color: var(--nexora-text);
+  border: 1px solid rgba(var(--nexora-icon-rgb), 0.38);
+  box-shadow: inset 0 1px 0 rgba(var(--nexora-text-rgb), 0.16);
+}
+
+/* Response Action Toolbar — Burgundy + Rose Gold Liquid Glass */
+.nexora-action-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  min-width: 32px;
+  border-radius: 10px;
+  background: linear-gradient(
+    180deg,
+    rgba(var(--nexora-surface-rgb), 0.38) 0%,
+    rgba(var(--nexora-bg-rgb), 0.56) 100%
+  );
+  border: 1px solid rgba(var(--nexora-accent-rgb), 0.85);
+  color: var(--nexora-icon);
+  backdrop-filter: blur(var(--nexora-blur-sm)) saturate(135%);
+  -webkit-backdrop-filter: blur(var(--nexora-blur-sm)) saturate(135%);
+  box-shadow:
+    inset 0 1px 0 rgba(var(--nexora-text-rgb), 0.14),
+    inset 0 -1px 0 rgba(var(--nexora-bg-rgb), 0.35),
+    0 2px 8px rgba(var(--nexora-bg-rgb), 0.34);
+  cursor: pointer;
+  transition:
+    transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    box-shadow 180ms ease;
+}
+
+.nexora-action-btn::before {
+  content: "";
+  position: absolute;
+  inset: 1px 2px auto 2px;
+  height: 40%;
+  border-radius: 8px 8px 999px 999px;
+  background: linear-gradient(
+    180deg,
+    rgba(var(--nexora-text-rgb), 0.11) 0%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+.nexora-action-btn:hover {
+  background: linear-gradient(
+    180deg,
+    rgba(var(--nexora-surface-rgb), 0.88) 0%,
+    rgba(var(--nexora-bg-rgb), 0.84) 100%
+  );
+  border-color: rgba(var(--nexora-icon-rgb), 0.62);
+  color: var(--nexora-text);
+  box-shadow:
+    inset 0 1px 0 rgba(var(--nexora-text-rgb), 0.22),
+    0 0 12px rgba(var(--nexora-icon-rgb), 0.26),
+    0 4px 12px rgba(var(--nexora-bg-rgb), 0.45);
+}
+
+.nexora-action-btn:active {
+  transform: scale(0.92);
+  background: var(--nexora-surface);
+}
+
+.nexora-action-btn:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px rgba(var(--nexora-icon-rgb), 0.65),
+    0 0 12px rgba(var(--nexora-highlight-rgb), 0.4);
+}
+
+.nexora-action-btn-active,
+.nexora-action-btn-active:hover {
+  background: linear-gradient(
+    180deg,
+    rgba(var(--nexora-highlight-rgb), 0.72) 0%,
+    rgba(var(--nexora-accent-rgb), 0.88) 100%
+  );
+  border-color: rgba(var(--nexora-highlight-rgb), 0.96);
+  color: var(--nexora-text);
+  box-shadow:
+    inset 0 1px 0 rgba(var(--nexora-text-rgb), 0.3),
+    0 0 14px rgba(var(--nexora-highlight-rgb), 0.46),
+    0 4px 12px rgba(var(--nexora-bg-rgb), 0.45);
+}
+
+.nexora-action-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+@keyframes nexoraPopoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.nexora-action-menu {
+  background: linear-gradient(
+    180deg,
+    rgba(var(--nexora-surface-rgb), 0.94) 0%,
+    rgba(var(--nexora-bg-rgb), 0.96) 100%
+  );
+  backdrop-filter: blur(var(--nexora-blur-lg)) saturate(145%);
+  -webkit-backdrop-filter: blur(var(--nexora-blur-lg)) saturate(145%);
+  border: 1px solid rgba(var(--nexora-icon-rgb), 0.34);
+  box-shadow:
+    inset 0 1px 0 rgba(var(--nexora-text-rgb), 0.18),
+    0 14px 36px rgba(var(--nexora-bg-rgb), 0.72),
+    0 0 22px rgba(var(--nexora-highlight-rgb), 0.16);
+  animation: nexoraPopoverIn 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  transform-origin: bottom right;
+}
+
+.nexora-action-menu-top {
+  transform-origin: top right;
+}
+
+.nexora-composer-pill:focus-within {
+  border-color: var(--nexora-highlight);
+  box-shadow:
+    inset 0 1px 0 rgba(var(--nexora-text-rgb), 0.2),
+    0 0 18px rgba(var(--nexora-highlight-rgb), 0.26),
+    0 8px 24px rgba(var(--nexora-bg-rgb), 0.52);
+}
+
+@keyframes nexoraShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.nexora-shimmer {
+  background: linear-gradient(
+    110deg,
+    rgba(var(--nexora-surface-rgb), 0.78) 20%,
+    rgba(var(--nexora-highlight-rgb), 0.32) 45%,
+    rgba(var(--nexora-surface-rgb), 0.78) 70%
+  );
+  background-size: 220% 100%;
+  animation: nexoraShimmer 1.9s ease-in-out infinite;
+  will-change: background-position;
+}
+
+@keyframes nexoraMicPulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.16);
+    opacity: 0.72;
+  }
+}
+
+.nexora-mic-pulse {
+  animation: nexoraMicPulse 1.2s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes nexoraWaveBar {
+  0%, 100% {
+    transform: scaleY(0.32);
+    opacity: 0.68;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.nexora-wave-bar {
+  transform-origin: center;
+  animation: nexoraWaveBar 0.88s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.nexora-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(var(--nexora-icon-rgb), 0.32) transparent;
+}
+
+.nexora-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.nexora-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.nexora-scroll::-webkit-scrollbar-thumb {
+  background: rgba(var(--nexora-icon-rgb), 0.28);
+  border-radius: 999px;
+}
+
+.nexora-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(var(--nexora-icon-rgb), 0.48);
+}
+
+/* Sign-in button harmonized strictly to official NEXORA AI palette */
+.gsi-material-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 44px;
+  padding: 0 18px;
+  border-radius: 14px;
+  background-color: var(--nexora-text);
+  color: var(--nexora-bg);
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 600;
+  border: 1px solid rgba(var(--nexora-icon-rgb), 0.55);
+  box-shadow: 0 6px 18px rgba(var(--nexora-bg-rgb), 0.42);
+  cursor: pointer;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), opacity 150ms ease;
+}
+
+.gsi-material-button:hover {
+  opacity: 0.94;
+}
+
+.gsi-material-button:active {
+  transform: scale(0.985);
+}
+
+.gsi-material-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.gsi-material-button-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+/* Markdown prose inside NEXORA AI messages */
+.nexora-prose {
+  color: var(--nexora-text);
+  font-size: 15.5px;
+  line-height: 1.72;
+  letter-spacing: 0.006em;
+  overflow-wrap: anywhere;
+}
+
+.nexora-prose p + p {
+  margin-top: 0.85em;
+}
+
+.nexora-prose h1,
+.nexora-prose h2,
+.nexora-prose h3 {
+  font-family: var(--font-display);
+  color: var(--nexora-text);
+  font-weight: 600;
+  margin-top: 1.25em;
+  margin-bottom: 0.45em;
+  line-height: 1.3;
+}
+
+.nexora-prose h1 { font-size: 1.35rem; }
+.nexora-prose h2 { font-size: 1.18rem; }
+.nexora-prose h3 { font-size: 1.05rem; }
+
+.nexora-prose ul,
+.nexora-prose ol {
+  margin: 0.7em 0;
+  padding-left: 1.35em;
+}
+
+.nexora-prose ul { list-style-type: disc; }
+.nexora-prose ol { list-style-type: decimal; }
+.nexora-prose li { margin: 0.3em 0; }
+
+.nexora-prose strong {
+  color: var(--nexora-text);
+  font-weight: 700;
+}
+
+.nexora-prose a {
+  color: var(--nexora-icon);
+  text-decoration: underline;
+  text-decoration-color: rgba(var(--nexora-icon-rgb), 0.52);
+  text-underline-offset: 3px;
+}
+
+.nexora-prose a:hover {
+  color: var(--nexora-text);
+}
+
+.nexora-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  background: rgba(var(--nexora-accent-rgb), 0.52);
+  color: var(--nexora-text);
+  padding: 0.14em 0.42em;
+  border-radius: 6px;
+}
+
+.nexora-prose pre {
+  margin: 0.9em 0;
+  padding: 0.95rem 1.05rem;
+  border-radius: 16px;
+  background: rgba(var(--nexora-bg-rgb), 0.86);
+  border: 1px solid rgba(var(--nexora-icon-rgb), 0.24);
+  overflow-x: auto;
+}
+
+.nexora-prose pre code {
+  background: transparent;
+  padding: 0;
+  color: var(--nexora-text);
+  font-size: 0.85rem;
+  line-height: 1.6;
+}
+
+.nexora-prose blockquote {
+  margin: 0.85em 0;
+  padding: 0.35em 0 0.35em 0.95em;
+  border-left: 2px solid var(--nexora-highlight);
+  color: var(--nexora-icon);
+}
+
+.nexora-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.9em 0;
+  font-size: 0.9rem;
+}
+
+.nexora-prose th,
+.nexora-prose td {
+  padding: 0.5rem 0.7rem;
+  border-bottom: 1px solid rgba(var(--nexora-icon-rgb), 0.18);
+  text-align: left;
+}
+
+.nexora-prose th {
+  font-weight: 600;
+  color: var(--nexora-text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
