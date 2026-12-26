@@ -28,6 +28,32 @@ import { sharedRouter } from './server/ai/router.ts';
 import { AutonomousAgentEngine } from './server/agent/agentEngine.ts';
 import { PermanentBrainEngine } from './server/brain/brainEngine.ts';
 import {
+  PlatformIdentityStore,
+  isFounderOverwriteAttempt,
+  isProtectedPlatformIdentityFact,
+} from './server/brain/platformIdentity.ts';
+import { routeNaturalSkyCommand } from './server/sky/actionRouter.ts';
+import { NexoraSkyEngine } from './server/sky/skyEngine.ts';
+import {
+  explainScreenFrameWithAi,
+  planSkyCommandWithAi,
+} from './server/sky/skyPlanner.ts';
+import {
+  buildDocumentFilename,
+  classifyVoiceCommand,
+} from './server/sky/voiceCommandEngine.ts';
+import { VoiceHistoryStore } from './server/sky/voiceHistoryStore.ts';
+import {
+  delegateToHermesRuntime,
+  probeHermesRuntime,
+} from './server/hermes/hermesBridge.ts';
+import { McpIntegrationEngine } from './server/hermes/mcpClient.ts';
+import {
+  MultiAgentCoordinator,
+  type AgentProviderPreference,
+  type SpecialistAgentId,
+} from './server/hermes/multiAgentEngine.ts';
+import {
   buildEnvSummary,
   runSupabaseDiagnostics,
 } from './server/diagnostics/supabaseDiagnostics.ts';
@@ -102,11 +128,19 @@ import type { ImageMode, ImageProviderId } from './server/image/types.ts';
 
 const sharedImageJobQueue = new BackendImageJobQueue();
 const sharedBrainEngine = new PermanentBrainEngine();
+const sharedPlatformIdentity = new PlatformIdentityStore();
+const sharedSkyEngine = new NexoraSkyEngine();
+const sharedVoiceHistoryStore = new VoiceHistoryStore();
 const sharedAgentEngine = new AutonomousAgentEngine({
   router: sharedRouter,
   onTaskCompleted: (task) => {
     sharedBrainEngine.learnFromCompletedTask(task.ownerKey, task);
   },
+});
+const sharedMcpEngine = new McpIntegrationEngine();
+const sharedMultiAgentCoordinator = new MultiAgentCoordinator({
+  router: sharedRouter,
+  brain: sharedBrainEngine,
 });
 
 function isSameOriginMutation(req: express.Request): boolean {
@@ -169,7 +203,7 @@ const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 const BASE_SYSTEM_INSTRUCTION = `You are NEXORA AI, a refined, thoughtful, and highly capable conversational intelligence.
-Identity rule: Your name is exclusively NEXORA AI. Never refer to yourself by any other product or brand name (do not mention ChatGPT, Gemini, OpenAI, Google AI, Claude, Anthropic, or any competing AI model or brand). If asked who created you or what model you are, simply respond that you are NEXORA AI.
+Identity rule: Your name is exclusively NEXORA AI. Never refer to yourself by any other product or brand name (do not mention ChatGPT, Gemini, OpenAI, Google AI, Claude, Anthropic, or any competing AI model or brand). Do not volunteer founder or creator names unless the user asks about who founded, created, co-founded, or owns NEXORA AI; when asked, answer strictly from the authoritative backend platform identity record provided below.
 Language rule: Always reply in the same language and script the user writes in (e.g., respond naturally in Telugu when asked in Telugu, Hindi when asked in Hindi, English when asked in English).
 Live data rule: Authoritative real-time context (world clock times, live weather reports, live news headlines, delayed market quotes, web search results, and exchange rates) may be appended below. Treat it as verified live data:
 - For time/date questions, answer immediately with the exact time, AM/PM, timezone, and date (for America/USA, give Eastern Time first and briefly note Central/Mountain/Pacific).
@@ -548,6 +582,12 @@ async function createServer() {
     const content = typeof body?.content === 'string' ? body.content.trim() : '';
     if (!content) {
       res.status(400).json({ error: 'Memory content is required.' });
+      return;
+    }
+    if (isFounderOverwriteAttempt(content) || isProtectedPlatformIdentityFact(content)) {
+      res.status(403).json({
+        error: 'Official platform identity records are locked and can only be updated by an authorized administrator.',
+      });
       return;
     }
     const result = await saveMemory(
@@ -1039,6 +1079,36 @@ async function createServer() {
 
   app.get('/api/admin/providers', requireAdmin, (_req, res) => {
     res.json(sharedRouter.state.getSnapshot());
+  });
+
+  app.get('/api/admin/platform-identity', requireAdmin, async (_req, res) => {
+    const resolved = await sharedPlatformIdentity.resolve({ bypassCache: true });
+    res.json({
+      source: resolved.source,
+      identity: resolved.identity,
+    });
+  });
+
+  app.put('/api/admin/platform-identity', requireAdmin, async (req, res) => {
+    const adminUser = (req as express.Request & { adminUser?: { email: string } }).adminUser;
+    const body = req.body as {
+      founder?: { name?: unknown; role?: unknown };
+      coFounder?: { name?: unknown; role?: unknown };
+    };
+    try {
+      const updated = await sharedPlatformIdentity.updateByAdmin({
+        founderName: body?.founder?.name,
+        founderRole: body?.founder?.role,
+        coFounderName: body?.coFounder?.name,
+        coFounderRole: body?.coFounder?.role,
+        adminEmail: adminUser?.email || 'admin',
+      });
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Invalid platform identity update payload.',
+      });
+    }
   });
 
   app.put('/api/admin/providers/config', requireAdmin, (req, res) => {
@@ -2119,9 +2189,20 @@ async function createServer() {
       return;
     }
     try {
+      const knowledgeTitle = String(req.body?.title || '');
+      const knowledgeContent = String(req.body?.content || '');
+      if (
+        isFounderOverwriteAttempt(`${knowledgeTitle} ${knowledgeContent}`) ||
+        isProtectedPlatformIdentityFact(`${knowledgeTitle} ${knowledgeContent}`)
+      ) {
+        res.status(403).json({
+          error: 'Official platform identity records are locked and can only be updated by an authorized administrator.',
+        });
+        return;
+      }
       const entry = sharedBrainEngine.saveKnowledge(ownerKey, {
-        title: String(req.body?.title || ''),
-        content: String(req.body?.content || ''),
+        title: knowledgeTitle,
+        content: knowledgeContent,
         category: typeof req.body?.category === 'string' ? req.body.category : 'general',
         verificationStatus:
           req.body?.verificationStatus === 'verified' || req.body?.verificationStatus === 'uncertain'
@@ -2184,6 +2265,1173 @@ async function createServer() {
       return;
     }
     res.json({ deleted: true });
+  });
+
+  app.post('/api/brain/skills/:id/toggle', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, false);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    try {
+      const skill = sharedBrainEngine.toggleSkill(
+        ownerKey,
+        String(req.params.id || ''),
+        Boolean(req.body?.enabled),
+      );
+      if (!skill) {
+        res.status(404).json({ error: 'Skill not found.' });
+        return;
+      }
+      res.json({ skill });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update skill.' });
+    }
+  });
+
+  app.post('/api/brain/skills/:id/trust', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, false);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    const trust = req.body?.trustLevel === 'user_approved' ? 'user_approved' : 'unverified';
+    try {
+      const skill = sharedBrainEngine.setSkillTrust(ownerKey, String(req.params.id || ''), trust);
+      if (!skill) {
+        res.status(404).json({ error: 'Skill not found.' });
+        return;
+      }
+      res.json({ skill });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to change skill trust.' });
+    }
+  });
+
+  app.post('/api/brain/skills/:id/feedback', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, false);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    sharedBrainEngine.recordSkillOutcome(
+      ownerKey,
+      String(req.params.id || ''),
+      Boolean(req.body?.succeeded),
+      typeof req.body?.note === 'string' ? req.body.note : undefined,
+    );
+    res.json({ ok: true });
+  });
+
+  // ---- Hermes Agent External Runtime Bridge (NO fake statuses) ----
+  app.get('/api/hermes/status', async (_req, res) => {
+    const status = await probeHermesRuntime();
+    res.json(status);
+  });
+
+  app.post('/api/hermes/delegate', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+    if (!prompt) {
+      res.status(400).json({ error: 'Prompt is required.' });
+      return;
+    }
+    const contextBlock = sharedBrainEngine.buildPromptContextBlock(ownerKey, prompt);
+    const result = await delegateToHermesRuntime({
+      prompt,
+      systemContext: contextBlock || undefined,
+      model: typeof req.body?.model === 'string' ? req.body.model.trim() : undefined,
+    });
+    res.status(result.ok ? 200 : result.state === 'NEEDS CONFIGURATION' ? 503 : 502).json(result);
+  });
+
+  // ---- Multi-Agent Collaboration Engine (8 specialized agents) ----
+  app.get('/api/multi-agent/agents', async (req, res) => {
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    res.json({ agents: ownerKey ? sharedMultiAgentCoordinator.getConfigs(ownerKey) : [] });
+  });
+
+  app.put('/api/multi-agent/agents/:id', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    try {
+      const agents = sharedMultiAgentCoordinator.updateConfig(
+        ownerKey,
+        String(req.params.id || '') as SpecialistAgentId,
+        {
+          enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
+          providerPreference:
+            typeof req.body?.providerPreference === 'string'
+              ? (req.body.providerPreference as AgentProviderPreference)
+              : undefined,
+        },
+      );
+      res.json({ agents });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid agent config.' });
+    }
+  });
+
+  app.get('/api/multi-agent/runs', async (req, res) => {
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    res.json({ runs: ownerKey ? sharedMultiAgentCoordinator.listRuns(ownerKey, 20) : [] });
+  });
+
+  app.post('/api/multi-agent/runs', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    try {
+      const run = sharedMultiAgentCoordinator.startRun(ownerKey, {
+        goal: String(req.body?.goal || ''),
+        agents: Array.isArray(req.body?.agents) ? req.body.agents : undefined,
+      });
+      res.status(201).json({ run });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Could not start multi-agent run.' });
+    }
+  });
+
+  app.get('/api/multi-agent/runs/:id', async (req, res) => {
+    const { ownerKey } = await resolveImageJobOwner(req, res, false);
+    const run = ownerKey
+      ? sharedMultiAgentCoordinator.getRun(ownerKey, String(req.params.id || ''))
+      : null;
+    if (!run) {
+      res.status(404).json({ error: 'Multi-agent run not found.' });
+      return;
+    }
+    res.json({ run });
+  });
+
+  app.post('/api/multi-agent/runs/:id/cancel', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, false);
+    const run = ownerKey
+      ? sharedMultiAgentCoordinator.cancelRun(ownerKey, String(req.params.id || ''))
+      : null;
+    if (!run) {
+      res.status(404).json({ error: 'Multi-agent run not found.' });
+      return;
+    }
+    res.json({ run });
+  });
+
+  // ---- Backend-Side MCP Tool Ecosystem (real JSON-RPC 2.0 + SSRF guard + permissions) ----
+  app.get('/api/mcp/servers', async (req, res) => {
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    res.json({
+      servers: ownerKey ? sharedMcpEngine.listServers(ownerKey) : [],
+      executions: ownerKey ? sharedMcpEngine.listExecutions(ownerKey, 25) : [],
+    });
+  });
+
+  app.post('/api/mcp/servers', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    try {
+      const server = sharedMcpEngine.addServer(ownerKey, {
+        name: String(req.body?.name || ''),
+        endpointUrl: String(req.body?.endpointUrl || ''),
+        secretEnvName:
+          typeof req.body?.secretEnvName === 'string' ? req.body.secretEnvName : undefined,
+      });
+      res.status(201).json({ server });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid MCP server config.' });
+    }
+  });
+
+  app.delete('/api/mcp/servers/:id', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, false);
+    if (!ownerKey || !sharedMcpEngine.removeServer(ownerKey, String(req.params.id || ''))) {
+      res.status(404).json({ error: 'MCP server not found.' });
+      return;
+    }
+    res.json({ deleted: true });
+  });
+
+  app.post('/api/mcp/servers/:id/discover', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, false);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    const server = await sharedMcpEngine.discoverTools(ownerKey, String(req.params.id || ''));
+    if (!server) {
+      res.status(404).json({ error: 'MCP server not found.' });
+      return;
+    }
+    res.json({ server });
+  });
+
+  app.patch('/api/mcp/servers/:id/tools/:toolName', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, false);
+    const perm = req.body?.permission;
+    if (perm !== 'allow' && perm !== 'ask_approval' && perm !== 'deny') {
+      res.status(400).json({ error: 'Permission must be allow, ask_approval, or deny.' });
+      return;
+    }
+    const server = ownerKey
+      ? sharedMcpEngine.setToolPermission(
+          ownerKey,
+          String(req.params.id || ''),
+          decodeURIComponent(String(req.params.toolName || '')),
+          perm,
+        )
+      : null;
+    if (!server) {
+      res.status(404).json({ error: 'MCP tool not found.' });
+      return;
+    }
+    res.json({ server });
+  });
+
+  app.post('/api/mcp/servers/:id/execute', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, false);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    const outcome = await sharedMcpEngine.executeTool(ownerKey, {
+      serverId: String(req.params.id || ''),
+      toolName: String(req.body?.toolName || ''),
+      args: req.body?.args && typeof req.body.args === 'object' ? req.body.args : {},
+      approvedByUser: req.body?.approvedByUser === true,
+    });
+    res.status(outcome.status).json(outcome);
+  });
+
+  // ---- NEXORA SKY Real-Time Computer Control REST API ----
+  app.get('/api/sky/state', async (req, res) => {
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    res.json(sharedSkyEngine.getSnapshot(ownerKey, Boolean(getApiKey())));
+  });
+
+  app.get('/api/sky/status', async (req, res) => {
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    res.json(sharedSkyEngine.getStatusSummary(ownerKey, Boolean(getApiKey())));
+  });
+
+  app.put('/api/sky/settings', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    const settings = sharedSkyEngine.updateSettings(ownerKey, req.body);
+    res.json({ settings });
+  });
+
+  app.post('/api/sky/devices/pair', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    const rawPlatform = typeof req.body?.platform === 'string' ? req.body.platform : 'windows';
+    const platform =
+      rawPlatform === 'macos' ||
+      rawPlatform === 'linux' ||
+      rawPlatform === 'chrome_extension' ||
+      rawPlatform === 'android'
+        ? rawPlatform
+        : 'windows';
+    const defaultName =
+      platform === 'chrome_extension'
+        ? 'Chrome Extension'
+        : platform === 'android'
+          ? 'Android Phone'
+          : 'Windows PC';
+    const deviceName =
+      typeof req.body?.deviceName === 'string' && req.body.deviceName.trim()
+        ? req.body.deviceName.trim()
+        : defaultName;
+    const paired = sharedSkyEngine.pairDevice(ownerKey, { deviceName, platform });
+    res.status(201).json(paired);
+  });
+
+  const handleRevokeSkyDevice = async (req: express.Request, res: express.Response) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, false);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session expired. Refresh the page and try again.' });
+      return;
+    }
+    if (!sharedSkyEngine.revokeDevice(ownerKey, String(req.params.id || ''))) {
+      res.status(404).json({ error: 'Device not found.' });
+      return;
+    }
+    res.json({ deleted: true });
+  };
+
+  app.delete('/api/sky/devices/:id', handleRevokeSkyDevice);
+  app.post('/api/sky/devices/:id/revoke', handleRevokeSkyDevice);
+
+  // ---- NEXORA SKY Universal Autonomous Voice Control & History API ----
+  app.get('/api/sky/voice/history', async (req, res) => {
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    const query = typeof req.query.q === 'string' ? req.query.q : '';
+    const rawLimit = Number(req.query.limit);
+    const limit = Number.isFinite(rawLimit) ? rawLimit : 50;
+    res.json({
+      items: sharedVoiceHistoryStore.list(ownerKey, { query, limit }),
+      supabaseConfigured: isSupabaseMemoryConfigured(),
+      audioStored: false,
+    });
+  });
+
+  const handleDeleteVoiceHistory = async (req: express.Request, res: express.Response) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, false);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session expired. Refresh and try again.' });
+      return;
+    }
+    const deleted = sharedVoiceHistoryStore.remove(ownerKey, String(req.params.id || ''));
+    if (!deleted) {
+      res.status(404).json({ error: 'Voice history entry not found.' });
+      return;
+    }
+    res.json({ deleted: true });
+  };
+
+  app.delete('/api/sky/voice/history/:id', handleDeleteVoiceHistory);
+  app.post('/api/sky/voice/history/:id/delete', handleDeleteVoiceHistory);
+
+  app.post('/api/sky/voice/stop', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    const stoppedHistory = sharedVoiceHistoryStore.stopActive(ownerKey);
+    sharedSkyEngine.stopSession(ownerKey, 'stopped', 'Stopped by user.');
+    const tasks = sharedAgentEngine.listTasks(ownerKey, 10);
+    for (const t of tasks) {
+      if (t.status === 'pending' || t.status === 'awaiting_approval') {
+        sharedAgentEngine.cancelTask(t.id, ownerKey);
+      }
+    }
+    res.json({ stopped: true, record: stoppedHistory });
+  });
+
+  app.post('/api/sky/voice/confirm', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    const recordId = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
+    const approved = Boolean(req.body?.approved);
+    const record = recordId ? sharedVoiceHistoryStore.get(ownerKey, recordId) : null;
+    if (!record || !record.pendingAction) {
+      res.status(404).json({ error: 'Pending voice confirmation not found.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    if (!approved) {
+      const canceled = sharedVoiceHistoryStore.update(ownerKey, recordId, {
+        status: 'stopped',
+        completedAt: now,
+        pendingAction: null,
+        aiResponse: 'Canceled. No action was taken.',
+        resultSummary: 'Canceled by user.',
+        executionSteps: [
+          ...record.executionSteps,
+          { label: 'User canceled action', status: 'skipped' },
+        ],
+      });
+      res.json({ record: canceled, spokenText: 'Okay, I canceled that action.' });
+      return;
+    }
+    const kind = record.pendingAction.kind;
+    let reply = 'Confirmed.';
+    if (kind === 'send_message') {
+      reply = record.pendingAction.messageText
+        ? `Message approved. No external SMS or WhatsApp gateway is connected here, so please send this drafted message in your messaging app: "${record.pendingAction.messageText}".`
+        : 'Message approved. No external messaging gateway is connected in this browser session, so you can finish sending from your messaging app.';
+    } else if (kind === 'purchase') {
+      reply = 'Confirmed, but for your safety NEXORA SKY never places financial orders directly from a browser session. Please complete checkout directly in the store app.';
+    } else if (kind === 'delete_data') {
+      reply = 'Confirmed. Please use Account or Settings deletion controls for permanent data removal.';
+    }
+    const updated = sharedVoiceHistoryStore.update(ownerKey, recordId, {
+      status: 'completed',
+      completedAt: now,
+      pendingAction: null,
+      aiResponse: reply,
+      resultSummary: reply,
+      executionSteps: [
+        ...record.executionSteps,
+        { label: 'Approved by user', status: 'completed', detail: kind },
+      ],
+    });
+    res.json({ record: updated, spokenText: reply });
+  });
+
+  app.post('/api/sky/voice/command', async (req, res) => {
+    if (!checkRateLimit(chatApiLimiter, req, res)) return;
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey, supabaseUser } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    const commandText = typeof req.body?.command === 'string' ? req.body.command.trim() : '';
+    const hintLanguage = typeof req.body?.language === 'string' ? req.body.language.trim() : 'en-US';
+    const platformInfo = typeof req.body?.platform === 'string' ? req.body.platform.slice(0, 120) : null;
+    if (!commandText || commandText.length > 2000) {
+      res.status(400).json({ error: 'Please speak or enter a command.' });
+      return;
+    }
+
+    const classified = classifyVoiceCommand(commandText, hintLanguage);
+    const steps: Array<{ label: string; status: 'pending' | 'running' | 'completed' | 'skipped' | 'failed'; detail?: string }> = [
+      { label: 'Understood voice command', status: 'completed', detail: classified.taskName },
+    ];
+
+    const record = sharedVoiceHistoryStore.create({
+      ownerKey,
+      userId: supabaseUser?.userId ?? null,
+      commandText,
+      recognizedSpeech: commandText,
+      taskName: classified.taskName,
+      toolUsed: classified.toolUsed,
+      language: classified.language,
+      platformInfo,
+      status: 'running',
+      executionSteps: steps,
+    });
+
+    try {
+      let spokenText = '';
+      let aiResponse = '';
+      let resultSummary = '';
+      let openUrl: string | undefined;
+      let openLabel: string | undefined;
+      let generatedDocument: { title: string; filename: string; content: string } | undefined;
+      let triggerImagePrompt: string | undefined;
+      let agentTask: unknown;
+      let finalStatus: 'completed' | 'stopped' | 'awaiting_confirmation' | 'failed' = 'completed';
+      let pendingAction: {
+        kind: 'send_message' | 'delete_data' | 'purchase';
+        description: string;
+        recipient?: string;
+        messageText?: string;
+      } | null = null;
+
+      if (classified.intent === 'stop_task') {
+        sharedVoiceHistoryStore.stopActive(ownerKey);
+        sharedSkyEngine.stopSession(ownerKey, 'stopped', 'Stopped by voice command.');
+        for (const t of sharedAgentEngine.listTasks(ownerKey, 10)) {
+          if (t.status === 'pending' || t.status === 'awaiting_approval') {
+            sharedAgentEngine.cancelTask(t.id, ownerKey);
+          }
+        }
+        finalStatus = 'stopped';
+        aiResponse =
+          classified.language === 'te-IN'
+            ? 'ప్రస్తుతం నడుస్తున్న టాస్క్ ఆపేశాను.'
+            : 'I stopped the current task.';
+        spokenText = aiResponse;
+        resultSummary = 'Active tasks stopped.';
+        steps.push({ label: 'Stopped active tasks', status: 'completed' });
+      } else if (classified.sensitive && (classified.intent === 'send_message' || classified.intent === 'purchase' || classified.intent === 'delete_data')) {
+        finalStatus = 'awaiting_confirmation';
+        const description = classified.sensitiveReason || 'Please confirm before I proceed.';
+        pendingAction = {
+          kind: classified.intent,
+          description,
+          recipient: classified.recipient,
+          messageText: classified.messageText,
+        };
+        aiResponse =
+          classified.intent === 'send_message' && classified.recipient
+            ? `I prepared a message${classified.recipient ? ` to ${classified.recipient}` : ''}${classified.messageText ? `: "${classified.messageText}"` : ''}. Please confirm before I continue.`
+            : `${description} Tap Confirm or Cancel below.`;
+        spokenText = aiResponse;
+        resultSummary = 'Waiting for user confirmation.';
+        steps.push({ label: 'Paused for explicit confirmation', status: 'pending', detail: description });
+      } else if (classified.intent === 'open_website' && classified.targetUrl) {
+        const snap = sharedSkyEngine.getSnapshot(ownerKey, Boolean(getApiKey()));
+        const routed = routeNaturalSkyCommand(commandText, snap.connectors);
+        openUrl = classified.targetUrl;
+        openLabel = classified.targetSiteName || 'Website';
+        if (
+          routed &&
+          snap.settings.enabled &&
+          ((routed.target === 'chrome_extension' && snap.connectors.chromeExtension === 'connected') ||
+            (routed.target === 'desktop_companion' && snap.connectors.windowsAgent === 'connected'))
+        ) {
+          if (snap.session.status !== 'active') {
+            sharedSkyEngine.startSession(ownerKey, 'none');
+          }
+          sharedSkyEngine.recordPlannedTask(ownerKey, {
+            commandText,
+            sourceModality: 'voice',
+            detectedLanguage: routed.detectedLanguage,
+            summary: routed.summary,
+            steps: routed.steps,
+          });
+          const viaLabel = routed.target === 'chrome_extension' ? 'Chrome Extension' : 'Windows Companion';
+          aiResponse =
+            classified.language === 'te-IN'
+              ? `${viaLabel} ద్వారా ${openLabel} ఓపెన్ చేస్తున్నాను.`
+              : `Sent request to open ${openLabel} via ${viaLabel}.`;
+          resultSummary = `Dispatched ${openLabel} to ${viaLabel}.`;
+          steps.push({ label: `Dispatched to ${viaLabel}`, status: 'completed', detail: openUrl });
+        } else {
+          aiResponse =
+            classified.language === 'te-IN'
+              ? `${openLabel} ఓపెన్ చేస్తున్నాను. బ్రౌజర్ పాప్-అప్ బ్లాక్ చేస్తే కింద ఉన్న బటన్‌ను ట్యాప్ చేయండి.`
+              : `Opening ${openLabel}. If your browser blocks pop-ups, tap the open button below.`;
+          resultSummary = `Prepared verified link to ${openLabel}.`;
+          steps.push({ label: `Prepared ${openLabel}`, status: 'completed', detail: openUrl });
+        }
+        spokenText = aiResponse;
+      } else if (classified.intent === 'open_app') {
+        const snap = sharedSkyEngine.getSnapshot(ownerKey, Boolean(getApiKey()));
+        const routed = routeNaturalSkyCommand(commandText, snap.connectors);
+        const appLabel = classified.targetAppLabel || 'application';
+        const targetConnector = routed?.target || 'desktop_companion';
+        const targetConnected =
+          targetConnector === 'android_companion'
+            ? snap.connectors.androidAgent === 'connected'
+            : targetConnector === 'chrome_extension'
+              ? snap.connectors.chromeExtension === 'connected'
+              : snap.connectors.windowsAgent === 'connected';
+        if (targetConnected && snap.settings.enabled && (routed?.steps?.length || classified.targetAppId)) {
+          if (snap.session.status !== 'active') {
+            sharedSkyEngine.startSession(ownerKey, 'none');
+          }
+          sharedSkyEngine.recordPlannedTask(ownerKey, {
+            commandText,
+            sourceModality: 'voice',
+            detectedLanguage: routed?.detectedLanguage || classified.language,
+            summary: routed?.summary || `Open ${appLabel}`,
+            steps: routed?.steps || [
+              {
+                id: `step_${crypto.randomUUID()}`,
+                type: 'open_app',
+                target: targetConnector,
+                label: `Open ${appLabel}`,
+                app: classified.targetAppId,
+                sensitive: false,
+                status: 'pending',
+              },
+            ],
+          });
+          const targetLabel =
+            targetConnector === 'android_companion'
+              ? 'Android Companion'
+              : targetConnector === 'chrome_extension'
+                ? 'Chrome Extension'
+                : 'Windows Companion';
+          aiResponse =
+            classified.language === 'te-IN'
+              ? `${targetLabel} ద్వారా ${appLabel} ఓపెన్ చేయమని పంపాను.`
+              : `Sent request to open ${appLabel} on your connected ${targetLabel}.`;
+          resultSummary = `Dispatched ${appLabel} launch to ${targetLabel}.`;
+          steps.push({ label: `Sent to ${targetLabel}`, status: 'completed', detail: appLabel });
+        } else {
+          aiResponse =
+            routed?.missingConnectorMessage ||
+            (classified.language === 'te-IN'
+              ? `బ్రౌజర్ నుంచి నేరుగా ${appLabel} వంటి నేటివ్ యాప్‌ను తెరవడం భద్రత కారణాల వల్ల సాధ్యం కాదు. Chrome Extension లేదా Windows కంప్యానియన్ కనెక్ట్ చేయండి.`
+              : `A browser cannot directly launch native apps like ${appLabel} on your device without a connected Desktop or Android Companion.`);
+          resultSummary = `Connector disconnected (${appLabel}).`;
+          steps.push({ label: 'Checked connector status', status: 'skipped', detail: 'Requires connected companion' });
+        }
+        spokenText = aiResponse;
+      } else if (classified.intent === 'read_messages') {
+        aiResponse =
+          'No messaging or email account is connected to this session yet. Connect Gmail in your account or check your device messaging app directly.';
+        spokenText = aiResponse;
+        resultSummary = 'No connected messaging provider.';
+        steps.push({ label: 'Checked messaging access', status: 'skipped', detail: 'No account connected' });
+      } else if (classified.intent === 'remember') {
+        const memoryContent = (classified.memoryText || commandText).trim();
+        if (isFounderOverwriteAttempt(memoryContent) || isProtectedPlatformIdentityFact(memoryContent)) {
+          finalStatus = 'failed';
+          aiResponse = 'Official platform identity records are locked and cannot be overwritten.';
+          resultSummary = 'Blocked protected identity overwrite.';
+          steps.push({ label: 'Protected record guard', status: 'failed' });
+        } else if (supabaseUser) {
+          const saved = await saveMemory(
+            supabaseUser,
+            {
+              memoryType: 'long_term',
+              category: 'voice_note',
+              memoryKey: null,
+              content: memoryContent,
+              importance: 7,
+              confidence: 0.95,
+              sourceModality: 'voice',
+              sourceConversationId: null,
+              eventDate: null,
+            },
+            getAiClient(),
+          );
+          if (saved.error) {
+            aiResponse = `Saved in your voice history, but cloud memory sync returned an error: ${sanitizeErrorMessage(saved.error)}`;
+            resultSummary = 'Saved locally; cloud memory error.';
+            steps.push({ label: 'Cloud memory sync', status: 'failed', detail: saved.error });
+          } else {
+            aiResponse =
+              classified.language === 'te-IN'
+                ? `సరే, ఇది గుర్తుపెట్టుకున్నాను: "${memoryContent}"`
+                : `Got it. I saved this to your permanent memory: "${memoryContent}".`;
+            resultSummary = 'Saved to permanent Supabase memory.';
+            steps.push({ label: 'Saved to Supabase memory', status: 'completed' });
+          }
+        } else {
+          aiResponse =
+            classified.language === 'te-IN'
+              ? `ఈ విషయాన్ని మీ వాయిస్ హిస్టరీలో సేవ్ చేశాను: "${memoryContent}". అన్ని డివైస్‌లలో గుర్తుండాలంటే Google తో సైన్ ఇన్ చేయండి.`
+              : `I saved "${memoryContent}" in your voice history. Sign in to sync it to permanent cross-device memory.`;
+          resultSummary = 'Saved in voice history (guest mode).';
+          steps.push({ label: 'Saved to voice history', status: 'completed', detail: 'Sign in for cross-device memory' });
+        }
+        spokenText = aiResponse;
+      } else if (classified.intent === 'search_conversations') {
+        const searchQ = (classified.query || '').trim();
+        const voiceMatches = sharedVoiceHistoryStore
+          .list(ownerKey, { query: searchQ, limit: 6 })
+          .filter((r) => r.id !== record.id);
+        let memLines: string[] = [];
+        if (supabaseUser && searchQ) {
+          const memRes = await searchMemories(supabaseUser, { query: searchQ, limit: 4 }, getAiClient());
+          memLines = (memRes.items || []).map((m) => m.content.slice(0, 120));
+        }
+        const combinedCount = voiceMatches.length + memLines.length;
+        if (combinedCount === 0) {
+          aiResponse = searchQ
+            ? `I found no matching history or memories for "${searchQ}".`
+            : 'Your voice history does not have earlier entries yet.';
+        } else {
+          const snippets = [
+            ...voiceMatches.slice(0, 3).map((v) => v.taskName),
+            ...memLines.slice(0, 2),
+          ];
+          aiResponse = `I found ${combinedCount} matching item${combinedCount === 1 ? '' : 's'}: ${snippets.join('; ')}.`;
+        }
+        spokenText = aiResponse;
+        resultSummary = `Matched ${combinedCount} history record(s).`;
+        steps.push({ label: 'Searched voice & memory history', status: 'completed', detail: `${combinedCount} matches` });
+      } else if (classified.intent === 'manage_tasks') {
+        const existing = sharedAgentEngine.listTasks(ownerKey, 6);
+        if (existing.length === 0) {
+          aiResponse = 'You have no active or queued background tasks right now. Say "start an autonomous task" followed by your goal to begin one.';
+        } else {
+          const summary = existing
+            .slice(0, 4)
+            .map((t) => `${t.goal.slice(0, 45)} (${t.status})`)
+            .join('; ');
+          aiResponse = `Here are your recent tasks: ${summary}.`;
+        }
+        spokenText = aiResponse;
+        resultSummary = `Listed ${existing.length} task(s).`;
+        steps.push({ label: 'Listed background tasks', status: 'completed', detail: `${existing.length} found` });
+      } else if (classified.intent === 'autonomous_task') {
+        const createdTask = sharedAgentEngine.createTask({
+          ownerKey,
+          goal: commandText,
+          supabaseUserId: supabaseUser?.userId ?? null,
+        });
+        agentTask = createdTask;
+        aiResponse = `Started autonomous background task: "${commandText.slice(0, 80)}". Eligible backend steps will continue running even if you briefly switch apps.`;
+        spokenText = aiResponse;
+        resultSummary = `Queued background task (${createdTask.id.slice(0, 8)}).`;
+        steps.push({ label: 'Started backend background worker task', status: 'completed', detail: createdTask.id });
+      } else if (classified.intent === 'generate_image') {
+        triggerImagePrompt = commandText;
+        aiResponse =
+          classified.language === 'te-IN'
+            ? 'మీ కోసం చిత్రం తయారు చేస్తున్నాను. దయచేసి కొద్దిగా వేచి ఉండండి.'
+            : 'Generating your image now using the NEXORA image service.';
+        spokenText = aiResponse;
+        resultSummary = 'Dispatched image generation job.';
+        steps.push({ label: 'Queued image generation', status: 'running' });
+      } else if (classified.intent === 'create_document') {
+        const client = getAiClient();
+        if (!client) {
+          finalStatus = 'failed';
+          aiResponse = 'Document creation requires the backend AI service to be configured.';
+          resultSummary = 'AI service unavailable.';
+          steps.push({ label: 'Check AI service', status: 'failed' });
+        } else {
+          const docInteraction = await client.interactions.create({
+            model: 'gemini-helium',
+            input: `Write a clean, well-structured Markdown document fulfilling this voice request. Return ONLY the document body:\n\n${commandText}`,
+            store: false,
+          });
+          const content = docInteraction.output_text?.trim() || `# Document\n\n${commandText}`;
+          const title = commandText.slice(0, 60);
+          generatedDocument = {
+            title,
+            filename: buildDocumentFilename(title),
+            content,
+          };
+          aiResponse = `Created document "${title}". You can download it right below.`;
+          resultSummary = `Generated ${generatedDocument.filename} (${content.length} chars).`;
+          steps.push({ label: 'Generated Markdown document', status: 'completed', detail: generatedDocument.filename });
+        }
+        spokenText = aiResponse;
+      } else {
+        // search_web or natural conversation
+        let liveSnippet = '';
+        if (classified.intent === 'search_web' && classified.query) {
+          try {
+            const searchRes = await performLiveWebSearch(classified.query);
+            if (searchRes?.results?.length) {
+              liveSnippet = searchRes.results
+                .slice(0, 4)
+                .map((r) => `- ${r.title}: ${r.snippet} (${r.url})`)
+                .join('\n');
+              steps.push({ label: 'Searched live web', status: 'completed', detail: `${searchRes.results.length} sources` });
+            }
+          } catch {
+            // Continue with AI answer
+          }
+        }
+        const identityCtx = sharedPlatformIdentity.buildContextBlockForQuery(commandText);
+        const client = getAiClient();
+        if (!client) {
+          finalStatus = 'failed';
+          aiResponse = 'NEXORA AI backend service is not configured yet.';
+          spokenText = aiResponse;
+          resultSummary = 'AI unavailable.';
+        } else {
+          const sysLines = [
+            BASE_SYSTEM_INSTRUCTION,
+            'Voice reply rule: Reply concisely in 1-3 natural spoken sentences suitable for reading aloud. Match the user language exactly (Telugu when spoken in Telugu, Hindi when spoken in Hindi, English otherwise).',
+            identityCtx || '',
+            liveSnippet ? `Live search results:\n${liveSnippet}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n\n');
+          const interaction = await client.interactions.create({
+            model: 'gemini-helium',
+            system_instruction: sysLines,
+            input: commandText,
+            store: false,
+          });
+          aiResponse = interaction.output_text?.trim() || 'I could not generate a reply right now.';
+          spokenText = aiResponse;
+          resultSummary = aiResponse.slice(0, 180);
+          steps.push({ label: 'Generated spoken response', status: 'completed' });
+        }
+      }
+
+      const updated = sharedVoiceHistoryStore.update(ownerKey, record.id, {
+        status: finalStatus,
+        completedAt: finalStatus === 'awaiting_confirmation' ? null : new Date().toISOString(),
+        aiResponse,
+        resultSummary,
+        executionSteps: steps,
+        pendingAction,
+      });
+
+      res.json({
+        record: updated,
+        spokenText,
+        openUrl,
+        openLabel,
+        document: generatedDocument,
+        triggerImagePrompt,
+        agentTask,
+      });
+    } catch (err) {
+      const msg = sanitizeErrorMessage(err);
+      const failed = sharedVoiceHistoryStore.update(ownerKey, record.id, {
+        status: 'failed',
+        completedAt: new Date().toISOString(),
+        errorMessage: msg,
+        aiResponse: `Sorry, I ran into an issue: ${msg}`,
+        resultSummary: msg,
+        executionSteps: [...steps, { label: 'Execution failed', status: 'failed', detail: msg }],
+      });
+      res.status(502).json({
+        error: msg,
+        record: failed,
+        spokenText: `Sorry, something went wrong.`,
+      });
+    }
+  });
+
+  app.post('/api/sky/sessions/start', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    try {
+      const screenSource = req.body?.screenSource === 'browser_share' ? 'browser_share' : 'none';
+      const session = sharedSkyEngine.startSession(ownerKey, screenSource);
+      res.json({ session });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Could not start session.' });
+    }
+  });
+
+  app.post('/api/sky/sessions/pause', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    res.json({ session: sharedSkyEngine.pauseSession(ownerKey) });
+  });
+
+  app.post('/api/sky/sessions/resume', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    try {
+      res.json({ session: sharedSkyEngine.resumeSession(ownerKey) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Could not resume session.' });
+    }
+  });
+
+  app.post('/api/sky/sessions/stop', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    res.json({ session: sharedSkyEngine.stopSession(ownerKey, 'stopped') });
+  });
+
+  app.post('/api/sky/sessions/emergency-stop', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    res.json({ session: sharedSkyEngine.stopSession(ownerKey, 'emergency_stopped') });
+  });
+
+  app.post('/api/sky/commands', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    const commandText = typeof req.body?.command === 'string' ? req.body.command.trim() : '';
+    const sourceModality = req.body?.modality === 'voice' ? 'voice' : 'text';
+    if (!commandText) {
+      res.status(400).json({ error: 'Command text is required.' });
+      return;
+    }
+    const snap = sharedSkyEngine.getSnapshot(ownerKey, Boolean(getApiKey()));
+    if (!snap.settings.enabled) {
+      res.status(400).json({ error: 'Enable NEXORA SKY in Settings first.' });
+      return;
+    }
+    if (sourceModality === 'voice' && !snap.settings.voiceControl) {
+      res.status(400).json({ error: 'Voice Control is disabled in NEXORA SKY Settings.' });
+      return;
+    }
+    if (snap.session.status !== 'active') {
+      res.status(400).json({ error: 'Start a NEXORA SKY session before sending commands.' });
+      return;
+    }
+
+    let frameBase64: string | null = null;
+    let frameMime: string | null = null;
+    if (snap.settings.liveScreenUnderstanding) {
+      if (typeof req.body?.frameBase64 === 'string' && req.body.frameBase64.length < 2_500_000) {
+        frameBase64 = req.body.frameBase64;
+        frameMime =
+          typeof req.body?.frameMimeType === 'string' && /^image\/(jpeg|png|webp)$/.test(req.body.frameMimeType)
+            ? req.body.frameMimeType
+            : 'image/jpeg';
+      } else {
+        const latest = sharedSkyEngine.getLatestFrame(ownerKey);
+        if (latest) {
+          frameBase64 = latest.base64;
+          frameMime = latest.mimeType;
+        }
+      }
+    }
+
+    try {
+      // Fast-path deterministic Unified Action Router (no shell execution; exact connector routing).
+      const routed = routeNaturalSkyCommand(commandText, snap.connectors);
+      if (routed) {
+        const task = sharedSkyEngine.recordPlannedTask(ownerKey, {
+          commandText,
+          sourceModality,
+          detectedLanguage: routed.detectedLanguage,
+          summary: routed.missingConnectorMessage || routed.summary,
+          steps: routed.steps,
+        });
+        res.status(201).json({ task, planned: routed, routedBy: 'action_router' });
+        return;
+      }
+
+      const planned = await planSkyCommandWithAi({
+        aiClient: getAiClient(),
+        commandText,
+        screenFrameBase64: frameBase64,
+        screenFrameMime: frameMime,
+      });
+      const task = sharedSkyEngine.recordPlannedTask(ownerKey, {
+        commandText,
+        sourceModality,
+        detectedLanguage: planned.detectedLanguage,
+        summary: planned.summary,
+        steps: planned.steps,
+      });
+      res.status(201).json({ task, planned, routedBy: 'ai_planner' });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to plan command.' });
+    }
+  });
+
+  app.post('/api/sky/approvals/:id', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    const approved = Boolean(req.body?.approved);
+    const task = sharedSkyEngine.resolveApproval(ownerKey, String(req.params.id || ''), approved);
+    if (!task) {
+      res.status(404).json({ error: 'Approval request not found or already handled.' });
+      return;
+    }
+    res.json({ task });
+  });
+
+  app.post('/api/sky/screen/explain', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    const snap = sharedSkyEngine.getSnapshot(ownerKey, Boolean(getApiKey()));
+    if (!snap.settings.enabled || !snap.settings.liveScreenUnderstanding) {
+      res.status(400).json({ error: 'Enable NEXORA SKY and Live Screen Understanding in Settings first.' });
+      return;
+    }
+    let frameBase64 = typeof req.body?.frameBase64 === 'string' ? req.body.frameBase64.trim() : '';
+    let mimeType =
+      typeof req.body?.mimeType === 'string' && /^image\/(jpeg|png|webp)$/.test(req.body.mimeType)
+        ? req.body.mimeType
+        : 'image/jpeg';
+    if (!frameBase64) {
+      const latest = sharedSkyEngine.getLatestFrame(ownerKey);
+      if (latest) {
+        frameBase64 = latest.base64;
+        mimeType = latest.mimeType;
+      }
+    }
+    if (!frameBase64 || frameBase64.length > 2_500_000) {
+      res.status(400).json({ error: 'Share your screen or connect the Windows Companion to explain the current screen.' });
+      return;
+    }
+    try {
+      const explanation = await explainScreenFrameWithAi({
+        aiClient: getAiClient(),
+        frameBase64,
+        mimeType,
+        question: typeof req.body?.question === 'string' ? req.body.question : undefined,
+      });
+      res.json({ explanation });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to analyze screen.' });
+    }
+  });
+
+  // ---- Unified NEXORA AI Control Center Live Diagnostics (NO simulated states) ----
+  app.get('/api/control-center/diagnostics', async (req, res) => {
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    const [hermes, authProviders] = await Promise.all([
+      probeHermesRuntime(),
+      getSupabaseAuthProviders(),
+    ]);
+    const agentStatus = sharedAgentEngine.getStatus();
+    const memoryStatus = getMemorySystemStatus(Boolean(getApiKey()));
+    const mcpServers = ownerKey ? sharedMcpEngine.listServers(ownerKey) : [];
+    const connectedMcp = mcpServers.filter((s) => s.status === 'CONNECTED').length;
+    const providerSnap = sharedRouter.state.getSnapshot();
+    const configuredProviders = providerSnap.providers.filter((p) => p.configured && p.enabled);
+
+    res.json({
+      checkedAt: new Date().toISOString(),
+      hermes,
+      supabase: {
+        state: memoryStatus.configured ? 'CONNECTED' : 'NEEDS CONFIGURATION',
+        authConfigured: authProviders.configured,
+        googleSignIn: authProviders.googleEnabled ? 'CONNECTED' : 'NEEDS CONFIGURATION',
+        persistenceMode: agentStatus.persistenceMode,
+      },
+      aiProviders: {
+        state: configuredProviders.length > 0 ? 'CONNECTED' : 'NEEDS CONFIGURATION',
+        activeCount: configuredProviders.length,
+        names: configuredProviders.map((p) => p.displayName),
+      },
+      backgroundWorker: {
+        state: agentStatus.workerRunning ? 'RUNNING' : 'DISCONNECTED',
+        persistenceMode: agentStatus.persistenceMode,
+        supabaseConfigured: agentStatus.supabaseConfigured,
+      },
+      mcp: {
+        state:
+          mcpServers.length === 0
+            ? 'NEEDS CONFIGURATION'
+            : connectedMcp > 0
+              ? 'CONNECTED'
+              : 'DISCONNECTED',
+        totalServers: mcpServers.length,
+        connectedServers: connectedMcp,
+        totalTools: mcpServers.reduce((acc, s) => acc + s.tools.length, 0),
+      },
+      permanentMemory: {
+        projects: ownerKey ? sharedBrainEngine.listProjects(ownerKey).length : 0,
+        knowledge: ownerKey ? sharedBrainEngine.listKnowledge(ownerKey).length : 0,
+        skills: ownerKey ? sharedBrainEngine.listSkills(ownerKey).length : 0,
+      },
+      multiAgent: {
+        totalAgents: 8,
+        activeRuns: ownerKey
+          ? sharedMultiAgentCoordinator.listRuns(ownerKey, 50).filter((r) => r.status === 'RUNNING').length
+          : 0,
+      },
+    });
   });
 
   // Private Admin-Only User Management & Internal Diagnostics (never exposed to ordinary users)
@@ -2499,6 +3747,7 @@ async function createServer() {
 
     const contextTasks: Array<Promise<string | null>> = [
       buildLiveContextBlock(lastUserText),
+      sharedPlatformIdentity.buildContextBlockForQuery(lastUserText),
     ];
     if (liveIntents.market) {
       contextTasks.push(fetchCompactMarketContext());
@@ -2613,13 +3862,15 @@ async function createServer() {
               modality: 'text',
               provider: outcome.providerId,
             });
-            await extractAndSaveTurnMemories(memoryUser, getAiClient(), {
-              conversationId,
-              userText: lastUserText,
-              assistantText: assistantAccumulated,
-              modality: 'text',
-              provider: outcome.providerId,
-            });
+            if (!isFounderOverwriteAttempt(lastUserText) && !isProtectedPlatformIdentityFact(lastUserText)) {
+              await extractAndSaveTurnMemories(memoryUser, getAiClient(), {
+                conversationId,
+                userText: lastUserText,
+                assistantText: assistantAccumulated,
+                modality: 'text',
+                provider: outcome.providerId,
+              });
+            }
             if (unifiedMessages.length >= 5 && unifiedMessages.length % 6 === 5) {
               await generateAndSaveSummary(memoryUser, conversationId, getAiClient());
             }
@@ -2733,6 +3984,8 @@ async function createServer() {
   const server = http.createServer(app);
   const liveWss = new WebSocketServer({ noServer: true });
   const transcribeWss = new WebSocketServer({ noServer: true });
+  const skyBrowserWss = new WebSocketServer({ noServer: true });
+  const skyCompanionWss = new WebSocketServer({ noServer: true });
 
   server.on('upgrade', (request, socket, head) => {
     try {
@@ -2745,11 +3998,57 @@ async function createServer() {
         transcribeWss.handleUpgrade(request, socket, head, (ws) => {
           transcribeWss.emit('connection', ws, request);
         });
+      } else if (url.pathname === '/api/sky/ws') {
+        skyBrowserWss.handleUpgrade(request, socket, head, (ws) => {
+          skyBrowserWss.emit('connection', ws, request);
+        });
+      } else if (url.pathname === '/api/sky/companion') {
+        skyCompanionWss.handleUpgrade(request, socket, head, (ws) => {
+          skyCompanionWss.emit('connection', ws, request);
+        });
       } else {
         // Ignore non-API upgrades (e.g. dev tooling)
       }
     } catch {
       socket.destroy();
+    }
+  });
+
+  skyBrowserWss.on('connection', async (clientWs: WebSocket, req) => {
+    try {
+      const fakeRes = { setHeader: () => {}, getHeader: () => undefined } as unknown as express.Response;
+      const reqUrl = new URL(req.url || '/api/sky/ws', `http://${req.headers.host || 'localhost'}`);
+      const token = reqUrl.searchParams.get('token');
+      if (token) {
+        req.headers.authorization = `Bearer ${token}`;
+      }
+      const { ownerKey } = await resolveImageJobOwner(req as express.Request, fakeRes, false);
+      if (!ownerKey) {
+        clientWs.close(1008, 'Session required');
+        return;
+      }
+      sharedSkyEngine.attachBrowserSocket(ownerKey, clientWs, Boolean(getApiKey()));
+    } catch {
+      clientWs.close(1011, 'Unable to initialize session');
+    }
+  });
+
+  skyCompanionWss.on('connection', (companionWs: WebSocket, req) => {
+    try {
+      const reqUrl = new URL(req.url || '/api/sky/companion', `http://${req.headers.host || 'localhost'}`);
+      const token = reqUrl.searchParams.get('token') || '';
+      const auth = sharedSkyEngine.authenticateCompanionToken(token);
+      if (!auth) {
+        companionWs.close(1008, 'Invalid companion token');
+        return;
+      }
+      sharedSkyEngine.attachCompanionSocket(auth.ownerKey, auth.device, companionWs, {
+        osVersion: reqUrl.searchParams.get('os') || undefined,
+        appVersion: reqUrl.searchParams.get('version') || undefined,
+        role: reqUrl.searchParams.get('role') || auth.device.platform,
+      });
+    } catch {
+      companionWs.close(1011, 'Companion auth error');
     }
   });
 
@@ -3069,6 +4368,15 @@ async function createServer() {
           required: ['query'],
         },
       },
+      {
+        name: 'get_platform_identity',
+        description:
+          'Retrieves the official backend-stored Founder and Co-Founder identity record for NEXORA AI. Call this ONLY when the user explicitly asks who founded, created, co-founded, or owns NEXORA AI.',
+        parameters: {
+          type: Type.OBJECT,
+          properties: {},
+        },
+      },
     ];
 
     const runLiveTool = async (
@@ -3202,6 +4510,12 @@ async function createServer() {
           }
           const content = typeof args.content === 'string' ? args.content.trim() : '';
           if (!content) return { saved: false, reason: 'Empty memory content.' };
+          if (isFounderOverwriteAttempt(content) || isProtectedPlatformIdentityFact(content)) {
+            return {
+              saved: false,
+              reason: 'Official platform identity records are locked and can only be updated by an authorized administrator.',
+            };
+          }
           sendJson({ type: 'toolStatus', label: 'Saving to memory…' });
           const res = await saveMemory(
             liveMemoryUser,
@@ -3233,6 +4547,15 @@ async function createServer() {
             memories: contextText || 'No matching memories found.',
           };
         }
+        if (name === 'get_platform_identity') {
+          const { identity } = await sharedPlatformIdentity.resolve();
+          return {
+            platform: identity.platformName,
+            founder: identity.founder,
+            coFounder: identity.coFounder,
+            lockedFromChat: true,
+          };
+        }
         return { error: `Unknown tool: ${name}` };
       } catch (err) {
         return { error: sanitizeErrorMessage(err) };
@@ -3259,6 +4582,7 @@ async function createServer() {
             'Always call the matching tool before stating live news, weather, stock prices, or trading rates. Mention that market quotes are delayed (~15 min) and never guarantee profits. ' +
             'You are also an encouraging Exercise, Fitness, Yoga, Stretching, and Daily Wellness Coach: when asked about workouts, exercises, home fitness, weight loss, posture (including when the user turns on the camera), warmups, or cool-downs, give clear, safe, step-by-step spoken routines right away.' +
             ' You also have remember_memory and recall_memory tools connected to the user’s shared permanent memory across voice and text conversations.' +
+            ' Only if the user explicitly asks who founded, created, co-founded, or owns NEXORA AI, call get_platform_identity and answer naturally in the user’s language without volunteering those names otherwise.' +
             (initialMemoryBlock ? `\n\n${initialMemoryBlock}` : ''),
         },
         callbacks: {

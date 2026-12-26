@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>NEXORA SKY CONNECTOR</title>
+  <style>
+    body {
+      width: 310px;
+      margin: 0;
+      padding: 16px;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #1D1015;
+      color: #F1DDE0;
+    }
+    h1 {
+      margin: 0 0 4px;
+      font-size: 14px;
+      letter-spacing: 0.14em;
+      color: #F1DDE0;
+    }
+    .sub {
+      font-size: 11px;
+      color: #D28B96;
+      margin: 0 0 12px;
+    }
+    .status {
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: rgba(66, 27, 41, 0.72);
+      border: 1px solid rgba(210, 139, 150, 0.28);
+      font-size: 12px;
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: #A64C61;
+    }
+    .dot.ok { background: #34D399; box-shadow: 0 0 8px rgba(52, 211, 153, 0.6); }
+    label {
+      display: block;
+      font-size: 11px;
+      color: #D28B96;
+      margin: 8px 0 4px;
+    }
+    input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px 10px;
+      border-radius: 9px;
+      border: 1px solid rgba(210, 139, 150, 0.28);
+      background: #28141C;
+      color: #F1DDE0;
+      font-size: 12px;
+      outline: none;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    button {
+      flex: 1;
+      padding: 8px 10px;
+      border-radius: 9px;
+      border: 1px solid rgba(210, 139, 150, 0.35);
+      background: #702B40;
+      color: #F1DDE0;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.secondary { background: #421B29; }
+    button.danger { background: rgba(159, 18, 57, 0.65); border-color: rgba(244, 63, 94, 0.45); width: 100%; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <h1>NEXORA SKY</h1>
+  <p class="sub">Chrome Connector · Manifest V3</p>
+  <div class="status">
+    <span id="dot" class="dot"></span>
+    <span id="statusText">Checking…</span>
+  </div>
+  <label for="wsUrl">Server WebSocket URL</label>
+  <input id="wsUrl" type="url" placeholder="wss://your-app/api/sky/companion" />
+  <label for="token">Pairing Token</label>
+  <input id="token" type="password" placeholder="nsky_…" />
+  <div class="row">
+    <button id="connectBtn" type="button">Connect</button>
+    <button id="disconnectBtn" type="button" class="secondary">Disconnect</button>
+  </div>
+  <button id="stopBtn" type="button" class="danger">Emergency Stop</button>
+  <script src="popup.js"></script>
+</body>
+</html>

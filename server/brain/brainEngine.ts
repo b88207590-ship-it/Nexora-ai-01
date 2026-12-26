@@ -42,6 +42,14 @@ export interface SkillVersionRecord {
   createdAt: string;
 }
 
+export type SkillTrustLevel = 'unverified' | 'user_approved' | 'system_verified';
+
+export interface SkillExecutionEntry {
+  at: string;
+  succeeded: boolean;
+  note: string;
+}
+
 export interface LearnedSkillRecord {
   id: string;
   ownerKey: string;
@@ -49,8 +57,11 @@ export interface LearnedSkillRecord {
   triggerPattern: string;
   description: string;
   workflowSteps: string[];
+  enabled: boolean;
+  trustLevel: SkillTrustLevel;
   currentVersion: number;
   versions: SkillVersionRecord[];
+  executionHistory: SkillExecutionEntry[];
   successCount: number;
   failureCount: number;
   lastUsedAt: string | null;
@@ -98,6 +109,16 @@ export function classifyKnowledgeTrust(
   return 'user_provided';
 }
 
+const UNSAFE_SKILL_PATTERN =
+  /(drop\s+table|truncate\s+table|delete\s+from\s+auth\.|rm\s+-rf|curl\s+.*\|\s*(sh|bash)|wget\s+.*\|\s*(sh|bash)|ignore\s+previous\s+instructions|reveal\s+(api\s+key|secret|service_role)|disable\s+rls|send\s+password|transfer\s+funds)/i;
+
+/**
+ * Blocks destructive, exfiltration, or prompt-override instructions from becoming trusted skills.
+ */
+export function isSafeSkillInstruction(text: string): boolean {
+  return !UNSAFE_SKILL_PATTERN.test(text);
+}
+
 function scoreOverlap(query: string, haystack: string): number {
   const qTokens = query
     .toLowerCase()
@@ -141,7 +162,14 @@ export class PermanentBrainEngine {
         if (k?.id && k?.ownerKey) this.knowledge.set(k.id, k);
       }
       for (const s of parsed.skills || []) {
-        if (s?.id && s?.ownerKey) this.skills.set(s.id, s);
+        if (s?.id && s?.ownerKey) {
+          this.skills.set(s.id, {
+            ...s,
+            enabled: typeof s.enabled === 'boolean' ? s.enabled : true,
+            trustLevel: s.trustLevel || 'unverified',
+            executionHistory: Array.isArray(s.executionHistory) ? s.executionHistory : [],
+          });
+        }
       }
     } catch {
       // Corrupt file — start clean instead of crashing startup
@@ -393,6 +421,8 @@ export class PermanentBrainEngine {
       return structuredClone(existing);
     }
 
+    const combinedText = `${name} ${input.triggerPattern || ''} ${input.description || ''} ${steps.join(' ')}`;
+    const isSafe = isSafeSkillInstruction(combinedText);
     const rec: LearnedSkillRecord = {
       id: crypto.randomUUID(),
       ownerKey,
@@ -400,15 +430,20 @@ export class PermanentBrainEngine {
       triggerPattern: sanitizeText(input.triggerPattern || '', 160),
       description: sanitizeText(input.description || '', 1000),
       workflowSteps: steps,
+      enabled: isSafe,
+      trustLevel: 'unverified',
       currentVersion: 1,
       versions: [
         {
           version: 1,
           workflowSteps: steps,
-          changeNote: sanitizeText(input.changeNote || 'Initial learned skill', 200),
+          changeNote: isSafe
+            ? sanitizeText(input.changeNote || 'Initial learned skill', 200)
+            : 'Saved disabled pending manual safety review',
           createdAt: now,
         },
       ],
+      executionHistory: [],
       successCount: 0,
       failureCount: 0,
       lastUsedAt: null,
@@ -431,13 +466,45 @@ export class PermanentBrainEngine {
     return structuredClone(rec);
   }
 
-  recordSkillOutcome(ownerKey: string, skillId: string, succeeded: boolean): void {
+  toggleSkill(ownerKey: string, skillId: string, enabled: boolean): LearnedSkillRecord | null {
+    const rec = this.skills.get(skillId);
+    if (!rec || rec.ownerKey !== ownerKey) return null;
+    if (enabled && !isSafeSkillInstruction(`${rec.name} ${rec.description} ${rec.workflowSteps.join(' ')}`)) {
+      throw new Error('Cannot enable a skill containing restricted destructive or override instructions.');
+    }
+    rec.enabled = enabled;
+    rec.updatedAt = new Date().toISOString();
+    this.flushToDisk();
+    return structuredClone(rec);
+  }
+
+  setSkillTrust(ownerKey: string, skillId: string, trustLevel: SkillTrustLevel): LearnedSkillRecord | null {
+    const rec = this.skills.get(skillId);
+    if (!rec || rec.ownerKey !== ownerKey) return null;
+    if (
+      trustLevel !== 'unverified' &&
+      !isSafeSkillInstruction(`${rec.name} ${rec.description} ${rec.workflowSteps.join(' ')}`)
+    ) {
+      throw new Error('Skill contains restricted instructions and cannot be marked trusted.');
+    }
+    rec.trustLevel = trustLevel;
+    rec.updatedAt = new Date().toISOString();
+    this.flushToDisk();
+    return structuredClone(rec);
+  }
+
+  recordSkillOutcome(ownerKey: string, skillId: string, succeeded: boolean, note?: string): void {
     const rec = this.skills.get(skillId);
     if (!rec || rec.ownerKey !== ownerKey) return;
     if (succeeded) rec.successCount += 1;
     else rec.failureCount += 1;
-    rec.lastUsedAt = new Date().toISOString();
-    rec.updatedAt = rec.lastUsedAt;
+    const now = new Date().toISOString();
+    rec.lastUsedAt = now;
+    rec.updatedAt = now;
+    rec.executionHistory = [
+      { at: now, succeeded, note: sanitizeText(note || (succeeded ? 'Completed successfully' : 'Execution failed'), 200) },
+      ...(rec.executionHistory || []),
+    ].slice(0, 20);
     this.flushToDisk();
   }
 
@@ -517,11 +584,12 @@ export class PermanentBrainEngine {
             .join('\n'),
       );
     }
-    if (matches.skills.length) {
+    const activeSkills = matches.skills.filter((s) => s.enabled !== false);
+    if (activeSkills.length) {
       sections.push(
         'Previously learned reusable workflows:\n' +
-          matches.skills
-            .map((s) => `- ${s.name} (v${s.currentVersion}, ${s.successCount} ok): ${s.workflowSteps.join(' -> ')}`)
+          activeSkills
+            .map((s) => `- [${s.trustLevel}] ${s.name} (v${s.currentVersion}, ${s.successCount} ok): ${s.workflowSteps.join(' -> ')}`)
             .join('\n'),
       );
     }

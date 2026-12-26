@@ -1,0 +1,9 @@
+{
+  "name": "com.nexora.sky",
+  "description": "NEXORA SKY Native Messaging Host for Windows UI Automation",
+  "path": "C:\\path\\to\\python-desktop-companion\\native_messaging_host.bat",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://YOUR_EXTENSION_ID/"
+  ]
+}

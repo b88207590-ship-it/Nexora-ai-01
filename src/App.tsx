@@ -5,10 +5,10 @@ import { ChatInputBar } from './components/ChatInputBar';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LiveVoiceModal } from './components/LiveVoiceModal';
-import { LoginPage } from './components/LoginPage';
 import { MessageList } from './components/MessageList';
 import { NexoraBrandMark } from './components/NexoraBrandMark';
 import { Sidebar } from './components/Sidebar';
+import { SkyWorkspace } from './components/SkyWorkspace';
 import {
   ALL_WORKSPACE_SCOPES,
   CALENDAR_SCOPE,
@@ -197,6 +197,7 @@ function NexoraApp() {
   const [sidebarSection, setSidebarSection] = useState<SidebarSection>('history');
   const [webSearchEnabled, setWebSearchEnabled] = useState(false);
   const [liveOpen, setLiveOpen] = useState(false);
+  const [skyOpen, setSkyOpen] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
   const [toastNotice, setToastNotice] = useState<string | null>(null);
 
@@ -207,7 +208,6 @@ function NexoraApp() {
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [supabaseUser, setSupabaseUser] = useState<SupabaseSessionUser | null>(null);
   const [supabaseAccessToken, setSupabaseAccessToken] = useState<string | null>(null);
-  const [supabaseSessionChecked, setSupabaseSessionChecked] = useState(false);
 
   // Conversation & message state (strictly isolated per conversationId)
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -252,21 +252,19 @@ function NexoraApp() {
             ? 'Google sign-in is turned OFF in your cloud project (Authentication → Providers → Google). Turn it ON with the exact Redirect URL below.'
             : authError;
         setAuthNotice(friendly);
+        setSidebarSection('account');
+        setSidebarOpen(true);
       } else if (authStatus === 'signed_in') {
         showToast('Signed in with Google.');
       }
     }
-    void getSupabaseSession()
-      .then((session) => {
-        if (!active) return;
-        if (session.authenticated && session.user && session.accessToken) {
-          setSupabaseUser(session.user);
-          setSupabaseAccessToken(session.accessToken);
-        }
-      })
-      .finally(() => {
-        if (active) setSupabaseSessionChecked(true);
-      });
+    void getSupabaseSession().then((session) => {
+      if (!active) return;
+      if (session.authenticated && session.user && session.accessToken) {
+        setSupabaseUser(session.user);
+        setSupabaseAccessToken(session.accessToken);
+      }
+    });
     return () => {
       active = false;
     };
@@ -1375,7 +1373,7 @@ function NexoraApp() {
 
   const isHomeEmpty = activeMessages.length === 0;
 
-  if (!authReady || !supabaseSessionChecked) {
+  if (!authReady) {
     return (
       <div className="nexora-backdrop flex h-full w-full flex-col items-center justify-center gap-4">
         <NexoraBrandMark size={44} className="opacity-95" />
@@ -1386,20 +1384,6 @@ function NexoraApp() {
           NEXORA AI
         </span>
       </div>
-    );
-  }
-
-  if (!supabaseUser && !user) {
-    return (
-      <LoginPage
-        initialNotice={authNotice}
-        onAuthenticated={(nextUser, nextToken) => {
-          setAuthNotice(null);
-          setSupabaseUser(nextUser);
-          setSupabaseAccessToken(nextToken);
-          showToast('Signed in to NEXORA AI.');
-        }}
-      />
     );
   }
 
@@ -1533,17 +1517,6 @@ function NexoraApp() {
         isSigningIn={isSigningIn}
         onSignIn={() => void handleSignIn()}
         onSignOut={() => void handleSignOut()}
-        plugins={pluginViews}
-        connectingAllPlugins={connectingAllPlugins}
-        onConnectPlugin={(id) => void handleConnectPlugin(id)}
-        onDisconnectPlugin={handleDisconnectPlugin}
-        onRefreshPlugin={handleRefreshPlugin}
-        onConnectAllPlugins={() => void handleConnectAllPlugins()}
-        mcpServers={mcpServers}
-        mcpProbeStates={mcpProbeStates}
-        onAddMcpServer={handleAddMcpServer}
-        onCheckMcpServer={handleCheckMcpServer}
-        onRemoveMcpServer={handleRemoveMcpServer}
         preferences={preferences}
         onSavePreferences={handleSavePreferences}
         onRequestConfirm={setConfirmDialog}
@@ -1554,7 +1527,24 @@ function NexoraApp() {
           setSupabaseUser(nextUser);
           setSupabaseAccessToken(nextToken);
         }}
+        onOpenSkyWorkspace={() => setSkyOpen(true)}
       />
+
+      {/* Dedicated Full-Screen NEXORA SKY Universal Voice Assistant */}
+      {skyOpen && (
+        <div className="fixed inset-0 z-30">
+          <SkyWorkspace
+            supabaseAccessToken={supabaseAccessToken}
+            preferredLanguageHint={preferences.customInstructions}
+            onBackToChat={() => setSkyOpen(false)}
+            onOpenSettings={() => {
+              setSkyOpen(false);
+              setSidebarSection('settings');
+              setSidebarOpen(true);
+            }}
+          />
+        </div>
+      )}
 
       {/* Dedicated Full-Screen 3D LIVE Voice Experience */}
       <LiveVoiceModal

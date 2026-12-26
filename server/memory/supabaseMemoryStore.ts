@@ -13,6 +13,7 @@ import {
   sanitizeMemoryKey,
   scrubSensitiveMemoryText,
 } from './memoryEngine.ts';
+import { isProtectedPlatformIdentityFact } from '../brain/platformIdentity.ts';
 import type {
   ConversationHistoryRecord,
   ConversationMessageRecord,
@@ -1033,6 +1034,7 @@ export async function extractAndSaveTurnMemories(
   let saved = 0;
   let updated = 0;
   for (const candidate of merged.slice(0, 6)) {
+    if (isProtectedPlatformIdentityFact(candidate.content)) continue;
     const res = await saveMemory(user, candidate, aiClient);
     if (res.action === 'inserted') saved++;
     if (res.action === 'updated') updated++;

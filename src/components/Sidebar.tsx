@@ -5,9 +5,8 @@ import {
   History,
   Info,
   MessageSquarePlus,
+  Monitor,
   Pencil,
-  Plug,
-  Puzzle,
   Search,
   Settings,
   Trash2,
@@ -18,17 +17,14 @@ import type {
   ChatMessage,
   ConfirmDialogState,
   Conversation,
-  McpProbeState,
-  McpServerConfig,
   SidebarSection,
   UserPreferences,
-  WorkspacePluginId,
-  WorkspacePluginView,
 } from '../types';
 import { filterConversations, formatRelativeTime, sanitizeTitle } from '../utils/chatUtils';
 import type { SupabaseSessionUser } from '../lib/supabaseSession';
 import { NexoraBrandMark } from './NexoraBrandMark';
-import { AboutPanel, AccountPanel, McpPanel, PluginsPanel, SettingsPanel } from './SidebarPanels';
+import { AboutPanel, AccountPanel, SettingsPanel } from './SidebarPanels';
+import { VoiceHistorySection } from './VoiceHistorySection';
 
 interface SidebarProps {
   open: boolean;
@@ -47,17 +43,6 @@ interface SidebarProps {
   isSigningIn: boolean;
   onSignIn: () => void;
   onSignOut: () => void;
-  plugins: WorkspacePluginView[];
-  connectingAllPlugins: boolean;
-  onConnectPlugin: (id: WorkspacePluginId) => void;
-  onDisconnectPlugin: (id: WorkspacePluginId) => void;
-  onRefreshPlugin: (id: WorkspacePluginId) => void;
-  onConnectAllPlugins: () => void;
-  mcpServers: McpServerConfig[];
-  mcpProbeStates: Record<string, McpProbeState>;
-  onAddMcpServer: (name: string, url: string) => Promise<void>;
-  onCheckMcpServer: (server: McpServerConfig) => Promise<void>;
-  onRemoveMcpServer: (server: McpServerConfig) => void;
   preferences: UserPreferences;
   onSavePreferences: (next: UserPreferences) => void;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
@@ -65,13 +50,13 @@ interface SidebarProps {
   supabaseUser: SupabaseSessionUser | null;
   supabaseAccessToken: string | null;
   onSupabaseSessionChange: (user: SupabaseSessionUser | null, accessToken: string | null) => void;
+  onOpenSkyWorkspace: () => void;
 }
 
 const NAV_ITEMS: Array<{ id: SidebarSection; label: string; icon: typeof History }> = [
   { id: 'history', label: 'Chat History', icon: History },
   { id: 'search', label: 'Search Chats', icon: Search },
-  { id: 'plugins', label: 'Plugins', icon: Puzzle },
-  { id: 'mcp', label: 'MCP Connections', icon: Plug },
+  { id: 'sky', label: 'NEXORA SKY', icon: Monitor },
   { id: 'account', label: 'Account / Profile', icon: UserRound },
   { id: 'settings', label: 'Settings', icon: Settings },
   { id: 'about', label: 'About NEXORA AI', icon: Info },
@@ -93,6 +78,7 @@ export function Sidebar(props: SidebarProps) {
   } = props;
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [historyTab, setHistoryTab] = useState<'chats' | 'voice'>('chats');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
 
@@ -180,7 +166,14 @@ export function Sidebar(props: SidebarProps) {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => onSectionChange(item.id)}
+                  onClick={() => {
+                    if (item.id === 'sky') {
+                      props.onOpenSkyWorkspace();
+                      onClose();
+                      return;
+                    }
+                    onSectionChange(item.id);
+                  }}
                   className={`flex min-h-[40px] w-full items-center gap-3 rounded-2xl px-3 text-sm font-medium transition-colors whitespace-nowrap ${
                     isActive
                       ? 'nexora-nav-active'
@@ -221,6 +214,40 @@ export function Sidebar(props: SidebarProps) {
                 </div>
               )}
 
+              {activeSection === 'history' && (
+                <div className="grid grid-cols-2 gap-1 rounded-2xl border border-[#D28B96]/25 bg-[#1D1015]/45 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setHistoryTab('chats')}
+                    className={`min-h-[32px] rounded-xl text-xs font-medium transition-colors ${
+                      historyTab === 'chats'
+                        ? 'nexora-accent-button font-semibold'
+                        : 'text-[#D28B96] hover:text-[#F1DDE0]'
+                    }`}
+                  >
+                    Chats
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHistoryTab('voice')}
+                    className={`min-h-[32px] rounded-xl text-xs font-medium transition-colors ${
+                      historyTab === 'voice'
+                        ? 'nexora-accent-button font-semibold'
+                        : 'text-[#D28B96] hover:text-[#F1DDE0]'
+                    }`}
+                  >
+                    Voice History
+                  </button>
+                </div>
+              )}
+
+              {activeSection === 'history' && historyTab === 'voice' ? (
+                <VoiceHistorySection
+                  supabaseAccessToken={props.supabaseAccessToken}
+                  showInlineSearch={true}
+                />
+              ) : (
+              <>
               <div className="flex items-center justify-between px-0.5">
                 <h3 className="text-xs font-semibold tracking-wide text-[#D28B96]">
                   {activeSection === 'search' ? 'Matching Chats' : 'Recent Chats'}
@@ -329,28 +356,18 @@ export function Sidebar(props: SidebarProps) {
                   })}
                 </ul>
               )}
+              {activeSection === 'search' && (
+                <div className="border-t border-[#D28B96]/20 pt-4">
+                  <VoiceHistorySection
+                    supabaseAccessToken={props.supabaseAccessToken}
+                    searchQuery={searchQuery}
+                    showInlineSearch={false}
+                  />
+                </div>
+              )}
+              </>
+              )}
             </div>
-          )}
-
-          {activeSection === 'plugins' && (
-            <PluginsPanel
-              plugins={props.plugins}
-              connectingAll={props.connectingAllPlugins}
-              onConnectPlugin={props.onConnectPlugin}
-              onDisconnectPlugin={props.onDisconnectPlugin}
-              onRefreshPlugin={props.onRefreshPlugin}
-              onConnectAll={props.onConnectAllPlugins}
-            />
-          )}
-
-          {activeSection === 'mcp' && (
-            <McpPanel
-              servers={props.mcpServers}
-              probeStates={props.mcpProbeStates}
-              onAddServer={props.onAddMcpServer}
-              onCheckServer={props.onCheckMcpServer}
-              onRemoveServer={props.onRemoveMcpServer}
-            />
           )}
 
           {activeSection === 'account' && (
@@ -374,6 +391,11 @@ export function Sidebar(props: SidebarProps) {
               onSavePreferences={props.onSavePreferences}
               onRequestConfirm={props.onRequestConfirm}
               onClearGuestData={props.onClearGuestData}
+              supabaseAccessToken={props.supabaseAccessToken}
+              onOpenSkyWorkspace={() => {
+                props.onOpenSkyWorkspace();
+                onClose();
+              }}
             />
           )}
 

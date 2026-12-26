@@ -35,6 +35,7 @@ import {
 import { AccountCloudSections } from './AccountCloudSections';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { ProviderSettingsPanel } from './ProviderSettingsPanel';
+import { SkySettingsSection } from './SkySettingsSection';
 
 const PLUGIN_ICONS: Record<WorkspacePluginId, typeof Mail> = {
   gmail: Mail,
@@ -557,6 +558,8 @@ interface SettingsPanelProps {
   onSavePreferences: (next: UserPreferences) => void;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
   onClearGuestData: () => void;
+  supabaseAccessToken?: string | null;
+  onOpenSkyWorkspace?: () => void;
 }
 
 export function SettingsPanel({
@@ -566,6 +569,8 @@ export function SettingsPanel({
   onSavePreferences,
   onRequestConfirm,
   onClearGuestData,
+  supabaseAccessToken = null,
+  onOpenSkyWorkspace,
 }: SettingsPanelProps) {
   const [draft, setDraft] = useState<UserPreferences>(preferences);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -582,6 +587,7 @@ export function SettingsPanel({
   };
 
   return (
+    <div className="space-y-6">
     <form onSubmit={handleSave} className="space-y-5">
       <p className="text-xs leading-relaxed text-[#D28B96]/90">
         Personalize how NEXORA AI addresses you and replies in chats.
@@ -679,7 +685,7 @@ export function SettingsPanel({
               onRequestConfirm({
                 title: 'Clear local conversations?',
                 message:
-                  'This will permanently remove all guest conversations, MCP server entries, and preferences saved on this device.',
+                  'This will permanently remove all local conversations and preferences saved on this device.',
                 confirmLabel: 'Clear data',
                 destructive: true,
                 onConfirm: () => {
@@ -695,8 +701,17 @@ export function SettingsPanel({
         </div>
       )}
 
-      <ProviderSettingsPanel user={user} />
     </form>
+
+      <div className="border-t border-[#D28B96]/20 pt-5">
+        <SkySettingsSection
+          supabaseAccessToken={supabaseAccessToken}
+          onOpenSkyWorkspace={onOpenSkyWorkspace}
+        />
+      </div>
+
+      <ProviderSettingsPanel user={user} />
+    </div>
   );
 }
 

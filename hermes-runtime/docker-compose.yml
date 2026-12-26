@@ -1,0 +1,22 @@
+services:
+  hermes-agent:
+    image: python:3.12-slim
+    container_name: nexora-hermes-runtime
+    restart: unless-stopped
+    working_dir: /opt/hermes
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - hermes_data:/root/.hermes
+    command: >
+      sh -c "
+        apt-get update && apt-get install -y --no-install-recommends git &&
+        if [ ! -d /opt/hermes/.git ]; then git clone https://github.com/NousResearch/hermes-agent.git /opt/hermes; fi &&
+        pip install --no-cache-dir -e '.[mcp]' &&
+        hermes serve --host 0.0.0.0 --port 8787
+      "
+
+volumes:
+  hermes_data:

@@ -114,8 +114,7 @@ export type AppView =
 export type SidebarSection =
   | 'history'
   | 'search'
-  | 'plugins'
-  | 'mcp'
+  | 'sky'
   | 'account'
   | 'settings'
   | 'about';

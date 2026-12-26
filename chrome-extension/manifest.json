@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "NEXORA SKY CONNECTOR",
+  "version": "1.0.0",
+  "description": "Connects Google Chrome to your authorized NEXORA SKY session for verified tab control, web automation, and live AI cursor visualization.",
+  "permissions": ["tabs", "activeTab", "scripting", "storage"],
+  "optional_permissions": ["nativeMessaging"],
+  "host_permissions": ["https://*/*", "http://*/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "NEXORA SKY CONNECTOR"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://*/*", "http://*/*"],
+      "js": ["contentScript.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
