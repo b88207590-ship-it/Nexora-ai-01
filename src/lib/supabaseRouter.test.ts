@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
-  DEFAULT_SUPABASE_URL,
   SUPABASE_PROVIDER_FALLBACK_ORDER,
   buildSupabaseRouterHeaders,
   extractTextFromRouterPayload,
@@ -11,30 +10,34 @@ import {
   sendChatToSupabaseRouter,
 } from './supabaseRouter.ts';
 
+const TEST_SUPABASE_URL = 'https://example-project.supabase.co';
+
 describe('Supabase ai-router Edge Function client', () => {
-  it('resolves the existing Supabase Project URL and ai-router Edge Function URL without duplicating paths', () => {
-    assert.equal(resolveSupabaseUrl(undefined), DEFAULT_SUPABASE_URL);
+  it('resolves explicit Supabase Project URL and ai-router Edge Function URL without hardcoded defaults', () => {
+    assert.equal(resolveSupabaseUrl(undefined), '');
+    assert.equal(resolveSupabaseUrl('   '), '');
+    assert.equal(getSupabaseAiRouterUrl(undefined), '');
     assert.equal(
-      resolveSupabaseUrl('https://jhvjozhlbglduqwvfpbv.supabase.co///'),
-      'https://jhvjozhlbglduqwvfpbv.supabase.co',
+      resolveSupabaseUrl(`${TEST_SUPABASE_URL}///`),
+      TEST_SUPABASE_URL,
     );
     assert.equal(
-      resolveSupabaseUrl('https://jhvjozhlbglduqwvfpbv.supabase.co/functions/v1/ai-router/'),
-      'https://jhvjozhlbglduqwvfpbv.supabase.co',
+      resolveSupabaseUrl(`${TEST_SUPABASE_URL}/functions/v1/ai-router/`),
+      TEST_SUPABASE_URL,
     );
     assert.equal(
-      getSupabaseAiRouterUrl('https://jhvjozhlbglduqwvfpbv.supabase.co/functions/v1/ai-router'),
-      'https://jhvjozhlbglduqwvfpbv.supabase.co/functions/v1/ai-router',
+      getSupabaseAiRouterUrl(`${TEST_SUPABASE_URL}/functions/v1/ai-router`),
+      `${TEST_SUPABASE_URL}/functions/v1/ai-router`,
     );
     assert.equal(
-      getSupabaseAiRouterUrl('https://jhvjozhlbglduqwvfpbv.supabase.co/functions/v1'),
-      'https://jhvjozhlbglduqwvfpbv.supabase.co/functions/v1/ai-router',
+      getSupabaseAiRouterUrl(`${TEST_SUPABASE_URL}/functions/v1`),
+      `${TEST_SUPABASE_URL}/functions/v1/ai-router`,
     );
     assert.equal(
-      getSupabaseAiRouterUrl('https://jhvjozhlbglduqwvfpbv.supabase.co'),
-      'https://jhvjozhlbglduqwvfpbv.supabase.co/functions/v1/ai-router',
+      getSupabaseAiRouterUrl(TEST_SUPABASE_URL),
+      `${TEST_SUPABASE_URL}/functions/v1/ai-router`,
     );
-    assert.deepEqual([...SUPABASE_PROVIDER_FALLBACK_ORDER], ['openai', 'claude', 'gemini']);
+    assert.deepEqual([...SUPABASE_PROVIDER_FALLBACK_ORDER], ['claude', 'openai', 'gemini']);
   });
 
   it('includes required Authorization and apikey headers', () => {
@@ -66,6 +69,27 @@ describe('Supabase ai-router Edge Function client', () => {
       done: true,
     });
     assert.deepEqual(extractTextFromRouterPayload({ type: 'done' }), { done: true });
+    assert.deepEqual(extractTextFromRouterPayload({ type: 'meta', brand: 'NEXORA AI' }), {
+      meta: { brand: 'NEXORA AI' },
+    });
+    assert.deepEqual(
+      extractTextFromRouterPayload({
+        type: 'meta',
+        providerId: 'claude',
+        model: 'claude-sonnet-5-6',
+        failedOver: true,
+        attempted: ['gemini', 'claude'],
+      }),
+      {
+        meta: {
+          brand: 'NEXORA AI',
+          providerId: 'claude',
+          model: 'claude-sonnet-5-6',
+          failedOver: true,
+          attempted: ['gemini', 'claude'],
+        },
+      },
+    );
     const err = extractTextFromRouterPayload({ type: 'error', error: 'OpenAI key invalid sk-proj-secret12345678' });
     assert.ok(err.error);
     assert.equal(/openai|sk-proj-/i.test(err.error || ''), false);
@@ -76,7 +100,7 @@ describe('Supabase ai-router Edge Function client', () => {
     assert.equal(/anthropic|claude|sb_secret_|AIzaSyD/i.test(scrubbed), false);
   });
 
-  it('throws a clear configuration error when VITE_SUPABASE_PUBLISHABLE_KEY is missing', async () => {
+  it('throws a clear configuration error when VITE_SUPABASE_URL or VITE_SUPABASE_PUBLISHABLE_KEY is missing', async () => {
     await assert.rejects(
       () =>
         sendChatToSupabaseRouter({
@@ -84,7 +108,20 @@ describe('Supabase ai-router Edge Function client', () => {
           responseStyle: 'balanced',
           onDelta: () => {},
           config: {
-            supabaseUrl: DEFAULT_SUPABASE_URL,
+            supabaseUrl: '',
+            publishableKey: 'sb_publishable_demo',
+          },
+        }),
+      /VITE_SUPABASE_URL/,
+    );
+    await assert.rejects(
+      () =>
+        sendChatToSupabaseRouter({
+          messages: [{ role: 'user', content: 'Hello' }],
+          responseStyle: 'balanced',
+          onDelta: () => {},
+          config: {
+            supabaseUrl: TEST_SUPABASE_URL,
             publishableKey: '',
           },
         }),
@@ -92,7 +129,7 @@ describe('Supabase ai-router Edge Function client', () => {
     );
   });
 
-  it('sends POST with Authorization, apikey, and OpenAI -> Claude -> Gemini order to ai-router', async () => {
+  it('sends POST with Authorization, apikey, and Claude -> OpenAI -> Gemini order to ai-router', async () => {
     const originalFetch = globalThis.fetch;
     let capturedUrl = '';
     let capturedHeaders: Record<string, string> = {};
@@ -115,14 +152,14 @@ describe('Supabase ai-router Edge Function client', () => {
         responseStyle: 'balanced',
         onDelta: (chunk) => deltas.push(chunk),
         config: {
-          supabaseUrl: 'https://jhvjozhlbglduqwvfpbv.supabase.co',
+          supabaseUrl: TEST_SUPABASE_URL,
           publishableKey: 'sb_publishable_demo',
         },
       });
-      assert.equal(capturedUrl, 'https://jhvjozhlbglduqwvfpbv.supabase.co/functions/v1/ai-router');
+      assert.equal(capturedUrl, `${TEST_SUPABASE_URL}/functions/v1/ai-router`);
       assert.equal(capturedHeaders.Authorization, 'Bearer sb_publishable_demo');
       assert.equal(capturedHeaders.apikey, 'sb_publishable_demo');
-      assert.deepEqual(capturedBody.providerOrder, ['openai', 'claude', 'gemini']);
+      assert.deepEqual(capturedBody.providerOrder, ['claude', 'openai', 'gemini']);
       assert.equal(res.error, null);
       assert.equal(res.text, 'Hello from NEXORA AI');
       assert.deepEqual(deltas, ['Hello from NEXORA AI']);
@@ -151,7 +188,7 @@ describe('Supabase ai-router Edge Function client', () => {
         responseStyle: 'balanced',
         onDelta: (chunk) => deltas.push(chunk),
         config: {
-          supabaseUrl: DEFAULT_SUPABASE_URL,
+          supabaseUrl: TEST_SUPABASE_URL,
           publishableKey: 'sb_publishable_demo',
         },
       });
@@ -192,7 +229,7 @@ describe('Supabase ai-router Edge Function client', () => {
         enableLocalFallback: true,
         onDelta: (c) => deltas1.push(c),
         config: {
-          supabaseUrl: DEFAULT_SUPABASE_URL,
+          supabaseUrl: TEST_SUPABASE_URL,
           publishableKey: 'sb_publishable_demo',
         },
       });
@@ -208,7 +245,7 @@ describe('Supabase ai-router Edge Function client', () => {
         enableLocalFallback: true,
         onDelta: () => {},
         config: {
-          supabaseUrl: DEFAULT_SUPABASE_URL,
+          supabaseUrl: TEST_SUPABASE_URL,
           publishableKey: 'sb_publishable_demo',
         },
       });

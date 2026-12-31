@@ -24,6 +24,8 @@ import type {
   SkyDevicePlatform,
   SkyDeviceRecord,
   SkyDeviceView,
+  SkyDiagnosticsSnapshot,
+  SkyExecutionPhase,
   SkyPendingApproval,
   SkyScreenSource,
   SkySessionState,
@@ -100,6 +102,7 @@ function createInitialSession(): SkySessionState {
   return {
     id: null,
     status: 'idle',
+    executionPhase: 'idle',
     screenSource: 'none',
     companionConnected: false,
     chromeConnected: false,
@@ -144,6 +147,8 @@ export class NexoraSkyEngine {
   private browserSockets: Map<string, Set<WebSocket>> = new Map();
   private cursorSeq: Map<string, number> = new Map();
   private lastAiConfigured = false;
+  private processedActionResults: Map<string, Set<string>> = new Map();
+  private ackStats: Map<string, { ackCount: number; droppedDuplicates: number; lastAckAt: string | null }> = new Map();
   // Ephemeral latest frame kept strictly in memory ONLY during an active session (never persisted).
   private ephemeralFrames: Map<string, { dataUrl: string; mimeType: string; updatedAt: string }> = new Map();
 
@@ -353,6 +358,54 @@ export class NexoraSkyEngine {
       session: { ...session, cursor: session.cursor ? { ...session.cursor } : null },
       settings: { ...owner.settings },
     };
+  }
+
+  private getAckBucket(ownerKey: string): { ackCount: number; droppedDuplicates: number; lastAckAt: string | null } {
+    let bucket = this.ackStats.get(ownerKey);
+    if (!bucket) {
+      bucket = { ackCount: 0, droppedDuplicates: 0, lastAckAt: null };
+      this.ackStats.set(ownerKey, bucket);
+    }
+    return bucket;
+  }
+
+  private recordProcessedActionKey(ownerKey: string, key: string): boolean {
+    let set = this.processedActionResults.get(ownerKey);
+    if (!set) {
+      set = new Set();
+      this.processedActionResults.set(ownerKey, set);
+    }
+    if (set.has(key)) return false;
+    set.add(key);
+    if (set.size > 400) {
+      const oldest = set.values().next().value;
+      if (oldest) set.delete(oldest);
+    }
+    return true;
+  }
+
+  getDiagnostics(ownerKey: string, aiConfigured?: boolean): SkyDiagnosticsSnapshot {
+    const owner = this.ensureOwner(ownerKey);
+    const session = this.ensureSession(ownerKey);
+    const bucket = this.getAckBucket(ownerKey);
+    return {
+      sessionId: session.id,
+      status: session.status,
+      executionPhase: (session.executionPhase || 'idle') as SkyExecutionPhase,
+      activeTaskId: session.currentTaskId,
+      totalTasks: owner.tasks.length,
+      completedTasks: owner.tasks.filter((t) => t.status === 'completed').length,
+      failedTasks: owner.tasks.filter((t) => t.status === 'failed').length,
+      ackCount: bucket.ackCount,
+      droppedDuplicates: bucket.droppedDuplicates,
+      lastAckAt: bucket.lastAckAt,
+      lastError: session.lastError,
+      connectors: this.getConnectorStatuses(ownerKey, aiConfigured),
+    };
+  }
+
+  recordClientDuplicateDrop(ownerKey: string): void {
+    this.getAckBucket(ownerKey).droppedDuplicates += 1;
   }
 
   updateSettings(ownerKey: string, patch: unknown): SkySettings {
@@ -762,9 +815,35 @@ export class NexoraSkyEngine {
       return;
     }
 
+    if (msg.type === 'action_ack') {
+      const taskId = typeof msg.taskId === 'string' ? msg.taskId : '';
+      const stepId = typeof msg.stepId === 'string' ? msg.stepId : '';
+      const bucket = this.getAckBucket(ownerKey);
+      bucket.ackCount += 1;
+      bucket.lastAckAt = new Date().toISOString();
+      session.executionPhase = msg.phase === 'verifying' ? 'verifying' : 'executing';
+      if (typeof msg.message === 'string' && msg.message.trim()) {
+        session.currentActionLabel = msg.message.trim().slice(0, 140);
+      }
+      this.broadcastToBrowsers(ownerKey, {
+        type: 'sky:action_ack',
+        taskId,
+        stepId,
+        phase: session.executionPhase,
+        ackAt: bucket.lastAckAt,
+        message: typeof msg.message === 'string' ? msg.message.slice(0, 160) : '',
+      });
+      return;
+    }
+
     if (msg.type === 'action_result') {
       const taskId = typeof msg.taskId === 'string' ? msg.taskId : '';
       const stepId = typeof msg.stepId === 'string' ? msg.stepId : '';
+      const actionId = typeof msg.actionId === 'string' && msg.actionId ? msg.actionId : `${taskId}:${stepId}`;
+      if (taskId && stepId && !this.recordProcessedActionKey(ownerKey, actionId)) {
+        this.getAckBucket(ownerKey).droppedDuplicates += 1;
+        return;
+      }
       const ok = Boolean(msg.ok);
       const resultText = typeof msg.message === 'string' ? msg.message.slice(0, 320) : '';
       if (typeof msg.activeUrl === 'string' && /^https?:\/\//i.test(msg.activeUrl)) {
@@ -798,6 +877,11 @@ export class NexoraSkyEngine {
           task.resultSummary = resultText || 'All permitted actions completed.';
         }
         task.updatedAt = new Date().toISOString();
+        if (allDone || anyFailed) {
+          // Keep the session alive and return to listening immediately!
+          session.currentTaskId = null;
+          session.executionPhase = session.status === 'active' ? 'listening' : 'idle';
+        }
       }
       if (ok && resultText) {
         session.currentActionLabel = resultText;
@@ -830,6 +914,7 @@ export class NexoraSkyEngine {
     const session = this.ensureSession(ownerKey);
     session.id = `sess_${crypto.randomUUID()}`;
     session.status = 'active';
+    session.executionPhase = 'listening';
     session.screenSource = session.companionConnected
       ? 'companion'
       : session.androidConnected
@@ -870,6 +955,7 @@ export class NexoraSkyEngine {
     const session = this.ensureSession(ownerKey);
     if (session.status !== 'active') return { ...session };
     session.status = 'paused';
+    session.executionPhase = 'paused';
     session.pausedAt = new Date().toISOString();
     session.currentActionLabel = reason;
     this.broadcastControlToConnectors(ownerKey, { type: 'session_pause', sessionId: session.id });
@@ -897,6 +983,7 @@ export class NexoraSkyEngine {
     const session = this.ensureSession(ownerKey);
     if (session.status !== 'paused') return { ...session };
     session.status = 'active';
+    session.executionPhase = 'listening';
     session.pausedAt = null;
     session.currentActionLabel = 'Resumed — ready for instructions';
     this.broadcastControlToConnectors(ownerKey, { type: 'session_resume', sessionId: session.id });
@@ -924,6 +1011,8 @@ export class NexoraSkyEngine {
     const session = this.ensureSession(ownerKey);
     const prevId = session.id;
     session.status = mode;
+    session.executionPhase = 'idle';
+    session.currentTaskId = null;
     session.endedAt = new Date().toISOString();
     session.pausedAt = null;
     session.screenSource = 'none';
@@ -1267,6 +1356,10 @@ export class NexoraSkyEngine {
       tasks: owner.tasks.slice(0, 20),
       pendingApprovals: this.approvals.get(ownerKey) || [],
     });
+  }
+
+  public broadcastJarvisEvent(ownerKey: string, payload: Record<string, unknown>): void {
+    this.broadcastToBrowsers(ownerKey, payload);
   }
 
   private broadcastToBrowsers(ownerKey: string, payload: Record<string, unknown>): void {

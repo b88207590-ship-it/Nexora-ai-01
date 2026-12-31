@@ -9,12 +9,14 @@ import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   GoogleGenAI,
+  EndSensitivity,
   Modality,
+  StartSensitivity,
   Type,
   type FunctionDeclaration,
   type LiveServerMessage,
 } from '@google/genai';
-import { requireAdmin } from './server/ai/adminAuth.ts';
+import { isAdminUser, requireAdmin, verifyFirebaseIdToken } from './server/ai/adminAuth.ts';
 import {
   createIpRateLimiter,
   fetchCompactMarketContext,
@@ -27,6 +29,26 @@ import { buildLiveContextBlock } from './server/ai/liveContext.ts';
 import { sharedRouter } from './server/ai/router.ts';
 import { AutonomousAgentEngine } from './server/agent/agentEngine.ts';
 import { PermanentBrainEngine } from './server/brain/brainEngine.ts';
+import {
+  buildAutonomousPlan,
+  buildDigitalTwinProfile,
+  buildLifeRadar,
+  buildPredictiveInsights,
+  detectAndPlanLanguageBridge,
+  evaluateActionSandbox,
+  getIntelligenceModulesStatus,
+  runBrainCouncil,
+  runDreamConsolidation,
+  verifyClaims,
+} from './server/intelligence/intelligenceModules.ts';
+import {
+  buildPersonalKnowledgeGraph,
+  queryTimeTravelMemory,
+} from './server/intelligence/memoryGraph.ts';
+import {
+  probeSupabaseConnectivity,
+  sharedSystemMonitor,
+} from './server/intelligence/systemMonitor.ts';
 import {
   PlatformIdentityStore,
   isFounderOverwriteAttempt,
@@ -44,6 +66,10 @@ import {
 } from './server/sky/voiceCommandEngine.ts';
 import { VoiceHistoryStore } from './server/sky/voiceHistoryStore.ts';
 import {
+  orchestrateJarvisTurn,
+  type JarvisPendingSlot,
+} from './server/sky/jarvisOrchestrator.ts';
+import {
   delegateToHermesRuntime,
   probeHermesRuntime,
 } from './server/hermes/hermesBridge.ts';
@@ -58,15 +84,14 @@ import {
   runSupabaseDiagnostics,
 } from './server/diagnostics/supabaseDiagnostics.ts';
 import {
-  beginSupabaseGoogleOAuth,
-  completeSupabaseGoogleOAuthCallback,
-  exchangeGoogleIdTokenForSupabase,
   fetchSupabaseProfileAndHistory,
   getSupabaseAuthProviders,
   restoreSupabaseSession,
+  sendSupabasePhoneOtp,
   signInSupabaseEmail,
   signOutSupabaseSession,
   signUpSupabaseEmail,
+  verifySupabasePhoneOtp,
 } from './server/supabase/authBridge.ts';
 import {
   isValidProviderId,
@@ -84,6 +109,7 @@ import {
   deleteMemory,
   extractAndSaveTurnMemories,
   generateAndSaveSummary,
+  generateMemoryEmbedding,
   getConversationMessagesPaginated,
   getMemorySystemStatus,
   isSupabaseMemoryConfigured,
@@ -100,6 +126,27 @@ import {
   upsertConversation,
   verifySupabaseUserToken,
 } from './server/memory/supabaseMemoryStore.ts';
+import {
+  HistoricalMemoryVault,
+  MAX_IMPORT_BYTES,
+  parseHistoricalChatExport,
+} from './server/memory/historyImporter.ts';
+import {
+  VOICE_PERSONALITIES,
+  VoicePreferencesStore,
+  buildConversationalMoodPromptBlock,
+  computeEffectiveSpeechParams,
+  detectConversationalMood,
+  isValidMood,
+} from './server/voice/voiceMoodEngine.ts';
+import {
+  buildMultimodalGuidanceBlock,
+  hasImageAttachments,
+  pruneMessagesForVisionContext,
+  shouldIncludeVisualExplanation,
+  shouldRetrieveReferencePhotos,
+} from './server/vision/visualResponseEngine.ts';
+import { ModelUpdateService } from './server/ai/modelUpdateService.ts';
 import type { MemoryType, VerifiedSupabaseUser } from './server/memory/types.ts';
 import {
   ALLOWED_IMAGE_MIMES,
@@ -117,6 +164,7 @@ import {
 } from './server/image/supabaseImageStore.ts';
 import {
   searchFreeWatermarkFreePhoto,
+  searchReferenceVisualGallery,
   shouldPreferFreePhotoSearch,
 } from './server/image/freePhotoSearch.ts';
 import {
@@ -124,10 +172,59 @@ import {
   buildJobResultFromProvider,
   normalizeJobType,
 } from './server/image/imageJobQueue.ts';
+import {
+  buildFallbackPhotoQuery,
+  buildRetryHintSeconds,
+  formatFallbackNotice,
+  shouldFallbackToReferencePhoto,
+} from './server/image/imageFallback.ts';
 import type { ImageMode, ImageProviderId } from './server/image/types.ts';
+import { MultiBrainOrchestrator } from './server/ai/multiBrain.ts';
+import { planVideoEdit } from './server/video/videoEditPlanner.ts';
+import {
+  ALLOWED_VIDEO_MIME,
+  MAX_VIDEO_UPLOAD_BYTES,
+  sharedVideoJobManager,
+} from './server/video/ffmpegEngine.ts';
 
+import { SecurityGuardian } from './server/os/securityGuardian.ts';
+import { WorkflowAutomationEngine } from './server/os/workflowEngine.ts';
+import { NexoraOsOrchestrator } from './server/os/orchestrator.ts';
+import { createOsRouter } from './server/os/osRouter.ts';
+import {
+  AdaptiveIntelligenceEngine,
+  ContextOptimizationEngine,
+  KnowledgeAcquisitionEngine,
+  SourceIntelligenceEngine,
+} from './server/os/v2/knowledgeAndContext.ts';
+import {
+  DecisionPolicyEngine,
+  DynamicCapabilityRegistry,
+  EventIntelligenceEngine,
+} from './server/os/v2/policyCapabilityEvents.ts';
+import {
+  AiResourceGovernor,
+  ContinuityRecoveryEngine,
+  SelfDiagnosticEngine,
+} from './server/os/v2/governorDiagnosticsRecovery.ts';
+import { createV2Router } from './server/os/v2/v2Router.ts';
+import {
+  buildAdaptiveTonePromptBlock,
+  detectAdaptiveTone,
+} from './server/learning/adaptivePersonality.ts';
+import { NexoraLearningBrainStore } from './server/learning/learningStore.ts';
+import { createLearningRouter } from './server/learning/learningRouter.ts';
+import { NexoraEvolutionEngine } from './server/evolution/evolutionEngine.ts';
+import { createEvolutionRouter } from './server/evolution/evolutionRouter.ts';
+import { NexoraSelfDevEngine } from './server/selfdev/selfDevEngine.ts';
+import { createSelfDevRouter } from './server/selfdev/selfDevRouter.ts';
+
+const sharedMultiBrain = new MultiBrainOrchestrator(sharedRouter.state);
 const sharedImageJobQueue = new BackendImageJobQueue();
 const sharedBrainEngine = new PermanentBrainEngine();
+const sharedMemoryVault = new HistoricalMemoryVault();
+const sharedVoiceSettings = new VoicePreferencesStore();
+const sharedModelUpdates = new ModelUpdateService();
 const sharedPlatformIdentity = new PlatformIdentityStore();
 const sharedSkyEngine = new NexoraSkyEngine();
 const sharedVoiceHistoryStore = new VoiceHistoryStore();
@@ -141,6 +238,82 @@ const sharedMcpEngine = new McpIntegrationEngine();
 const sharedMultiAgentCoordinator = new MultiAgentCoordinator({
   router: sharedRouter,
   brain: sharedBrainEngine,
+});
+const sharedSecurityGuardian = new SecurityGuardian();
+const sharedWorkflowEngine = new WorkflowAutomationEngine({
+  executor: async ({ step, run, priorOutputs }) => {
+    if (step.kind === 'notify_external') {
+      return {
+        ok: false,
+        output: '',
+        externalConfirmed: false,
+        error: 'External messaging provider is not configured on this server.',
+      };
+    }
+    let text = '';
+    const prompt = [
+      step.prompt || `Complete workflow step: ${step.title}`,
+      `Overall goal: ${run.goalInput}`,
+      priorOutputs.length ? `Previous context:\n${priorOutputs.slice(-2).join('\n')}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    const out = await sharedRouter.routeChatStream(
+      {
+        systemInstruction:
+          'You are NEXORA AI. Produce concise, accurate output without naming internal agents or third-party AI providers.',
+        messages: [{ role: 'user', content: prompt }],
+        responseStyle: 'concise',
+      },
+      {
+        onDelta: (c) => {
+          text += c;
+        },
+      },
+    );
+    return out.ok
+      ? { ok: true, output: text.trim() }
+      : { ok: false, output: '', error: out.message };
+  },
+});
+const sharedNexoraOsOrchestrator = new NexoraOsOrchestrator({
+  router: sharedRouter,
+  brain: sharedBrainEngine,
+  security: sharedSecurityGuardian,
+  workflows: sharedWorkflowEngine,
+  listAgentTasks: (ownerKey) => sharedAgentEngine.listTasks(ownerKey, 30),
+  getCompanionSummary: (ownerKey) =>
+    sharedSkyEngine.getStatusSummary(ownerKey, Boolean(getApiKey())).connectors,
+});
+const sharedAdaptiveIntelligence = new AdaptiveIntelligenceEngine();
+const sharedContextOptimization = new ContextOptimizationEngine();
+const sharedKnowledgeAcquisition = new KnowledgeAcquisitionEngine();
+const sharedSourceIntelligence = new SourceIntelligenceEngine();
+const sharedDecisionPolicy = new DecisionPolicyEngine(sharedSecurityGuardian);
+const sharedCapabilityRegistry = new DynamicCapabilityRegistry();
+const sharedEventIntelligence = new EventIntelligenceEngine();
+const sharedResourceGovernor = new AiResourceGovernor();
+const sharedSelfDiagnostics = new SelfDiagnosticEngine();
+const sharedContinuityRecovery = new ContinuityRecoveryEngine();
+const sharedLearningBrain = new NexoraLearningBrainStore({
+  router: sharedRouter,
+  brain: sharedBrainEngine,
+  sky: sharedSkyEngine,
+});
+const sharedEvolutionEngine = new NexoraEvolutionEngine({
+  router: sharedRouter,
+  learningBrain: sharedLearningBrain,
+});
+const sharedSelfDevEngine = new NexoraSelfDevEngine({
+  router: sharedRouter,
+  evolution: sharedEvolutionEngine,
+});
+sharedEventIntelligence.subscribe('task_complete', async (ev) => {
+  sharedSelfDiagnostics.recordIssue({
+    severity: 'info',
+    component: 'workflow',
+    message: `Task completion event handled: ${ev.topic}`,
+  });
 });
 
 function isSameOriginMutation(req: express.Request): boolean {
@@ -175,6 +348,11 @@ async function resolveImageJobOwner(
     if (user) {
       return { ownerKey: `user:${user.userId}`, supabaseUser: user };
     }
+    const rawToken = req.headers.authorization.replace(/^Bearer\s+/i, '').trim();
+    const fbUser = await verifyFirebaseIdToken(rawToken);
+    if (fbUser) {
+      return { ownerKey: `fb:${fbUser.uid}`, supabaseUser: null };
+    }
   }
   let sid = readCookieValue(req, 'nexora_sid');
   if (!/^[0-9a-f]{48}$/.test(sid)) {
@@ -189,7 +367,7 @@ async function resolveImageJobOwner(
       'SameSite=None',
       'Secure',
       'Partitioned',
-      'Max-Age=86400',
+      'Max-Age=2592000',
     ];
     res.setHeader('Set-Cookie', cookieParts.join('; '));
   }
@@ -203,7 +381,7 @@ const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 const BASE_SYSTEM_INSTRUCTION = `You are NEXORA AI, a refined, thoughtful, and highly capable conversational intelligence.
-Identity rule: Your name is exclusively NEXORA AI. Never refer to yourself by any other product or brand name (do not mention ChatGPT, Gemini, OpenAI, Google AI, Claude, Anthropic, or any competing AI model or brand). Do not volunteer founder or creator names unless the user asks about who founded, created, co-founded, or owns NEXORA AI; when asked, answer strictly from the authoritative backend platform identity record provided below.
+Identity rule: Your name is exclusively NEXORA AI. Never refer to yourself by any other product or brand name (do not mention ChatGPT, Gemini, OpenAI, Google AI, Claude, Anthropic, or any competing AI model or brand). Do not volunteer leadership names unless the user asks about who founded, created, co-founded, leads, or owns NEXORA AI, or asks about its CEO or leadership team; when asked, answer strictly from the authoritative backend platform identity record provided below.
 Language rule: Always reply in the same language and script the user writes in (e.g., respond naturally in Telugu when asked in Telugu, Hindi when asked in Hindi, English when asked in English).
 Live data rule: Authoritative real-time context (world clock times, live weather reports, live news headlines, delayed market quotes, web search results, and exchange rates) may be appended below. Treat it as verified live data:
 - For time/date questions, answer immediately with the exact time, AM/PM, timezone, and date (for America/USA, give Eastern Time first and briefly note Central/Mountain/Pacific).
@@ -212,7 +390,20 @@ Live data rule: Authoritative real-time context (world clock times, live weather
 - For financial & stock market questions: provide clear educational analysis (fundamentals, budgeting, diversification, risk factors). Clearly state when quotes are delayed with their timestamp. Never guarantee returns or promise profits; briefly note that analysis is educational and not personalized investment advice.
 - For exercise, workout, yoga, stretching, fitness, or daily wellness questions: give practical, encouraging, step-by-step guidance (sets, reps, breathing, warmup, cool-down, posture tips), adapting to beginner/intermediate/advanced levels, with a brief note to stop if feeling pain or consult a doctor for medical conditions.
 - Image rule: Never tell users to open an "Image Studio" or "Video Studio" menu, and never tell them to use third-party image tools (such as Midjourney or DALL-E). NEXORA AI finds watermark-free real photos and generates AI images directly inside the chat box — tell users they can simply ask right here in chat for any photo or image they want.
-Style: Write clearly, concisely, and gracefully. Use markdown formatting cleanly when helpful (headings, short lists, code blocks). Avoid unnecessary filler.`;
+- Rich formatting rule: Choose the clearest structure automatically:
+  * Simple questions: reply naturally in concise text without unnecessary cards or headings.
+  * When the user asks for an AI prompt, wrap it in a fenced \`\`\`prompt code block containing \`Title:\`, \`Description:\`, and \`Prompt:\` lines so it displays in a dedicated Prompt Card.
+  * When writing code, always use a fenced code block with the exact language name (e.g. \`\`\`typescript, \`\`\`python, \`\`\`sql).
+  * For comparisons, use a clean Markdown table.
+  * For step-by-step instructions, use numbered steps with clear short explanations.
+  * For optional deep-dive background notes that might otherwise clutter the main reply, wrap them in a fenced \`\`\`details block starting with \`Title:\`.
+  * Match the user's language (Telugu, Hindi, English, etc.) cleanly inside cards, headings, and tables.
+Natural conversation rule:
+- Sound warm, natural, and human-friendly — use appropriate emojis sparingly to add warmth (never spam emojis or put one in every sentence).
+- For simple greetings ("hi", "hello", "నమస్కారం"), respond briefly and warmly — do NOT repeatedly introduce yourself with "I am NEXORA AI" or announce internal capabilities/configurations.
+- Keep simple questions concise; expand thoughtfully when users ask for details or tutorials, adapting to their understanding level.
+- Never claim an image was analyzed if none was received, and never invent image URLs or describe unverified details.
+Style: Write clearly, naturally, and gracefully. Avoid robotic filler.`;
 
 const ALLOWED_VOICES = new Set(['Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir', 'Aoede']);
 const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
@@ -323,25 +514,22 @@ function checkRateLimit(
 
 function sanitizeErrorMessage(raw: unknown): string {
   const text = raw instanceof Error ? raw.message : String(raw ?? '');
-  if (!text) return 'NEXORA AI encountered an unexpected error.';
-  if (/API_KEY_INVALID|PERMISSION_DENIED|401|403/i.test(text)) {
-    return 'NEXORA AI could not authenticate with the server. Please check the configured service key.';
-  }
-  if (/RESOURCE_EXHAUSTED|429|quota/i.test(text)) {
-    if (/free tier|limit:\s*0/i.test(text)) {
-      return 'NEXORA AI media generation requires a billing-enabled API key in Settings > Secrets (the current free-tier key has 0 quota for this model).';
+  if (!text) return "I'm having a little trouble responding. Please try again in a moment. 😊";
+  if (/API_KEY_INVALID|PERMISSION_DENIED|401|403|402|RESOURCE_EXHAUSTED|429|quota|billing|NOT_FOUND|404|500|502|503|504|529|timeout|timed out|ECONN|ENOTFOUND|fetch failed/i.test(text)) {
+    if (/image|media|vision/i.test(text)) {
+      return "I couldn't analyze that image properly. Could you try uploading it again?";
     }
-    return 'NEXORA AI is currently at capacity. Please wait a moment and try again.';
+    if (/timeout|timed out|ECONN|ENOTFOUND|fetch failed/i.test(text)) {
+      return "Your message couldn't be processed right now. Please try again.";
+    }
+    return "I'm having a little trouble responding. Please try again in a moment. 😊";
   }
-  if (/NOT_FOUND|404/i.test(text)) {
-    return 'The requested NEXORA AI capability is currently unavailable.';
-  }
-  // Never leak competing AI brand names in user-facing errors
   const scrubbed = text
-    .replace(/\b(gemini|google|openai|chatgpt|anthropic|claude|vertex)\b/gi, 'NEXORA AI')
+    .replace(/\b(gemini|google|openai|chatgpt|anthropic|claude|vertex|supabase|pollinations|hugging\s*face|huggingface|cloudflare|hf_token)\b/gi, 'NEXORA AI')
     .replace(/AIza[0-9A-Za-z\-_]+/g, '[redacted]')
+    .replace(/sk-(?:ant-|proj-)?[0-9A-Za-z\-_]{8,}/g, '[redacted]')
     .slice(0, 220);
-  return scrubbed || 'NEXORA AI encountered an error while processing your request.';
+  return scrubbed || "I'm having a little trouble responding. Please try again in a moment. 😊";
 }
 
 function isPrivateIp(ip: string): boolean {
@@ -480,7 +668,7 @@ async function createServer() {
     });
   });
 
-  app.get('/api/capabilities', (_req, res) => {
+  app.get('/api/capabilities', requireAdmin, (_req, res) => {
     const geminiConfigured = Boolean(getApiKey());
     const openAiConfigured = Boolean((process.env.OPENAI_API_KEY || '').trim());
     const claudeConfigured = Boolean((process.env.ANTHROPIC_API_KEY || '').trim());
@@ -541,8 +729,19 @@ async function createServer() {
   });
 
   // --- Permanent Memory System (Existing Supabase PostgreSQL + pgvector + RLS) ---
-  app.get('/api/memory/status', (_req, res) => {
-    res.json(getMemorySystemStatus(Boolean(getApiKey())));
+  app.get('/api/memory/status', async (req, res) => {
+    const status = getMemorySystemStatus(Boolean(getApiKey()));
+    const authHeader = req.headers.authorization || '';
+    const match = /^Bearer\s+(.+)$/i.exec(authHeader);
+    if (match) {
+      const fbUser = await verifyFirebaseIdToken(match[1]);
+      if (isAdminUser(fbUser)) {
+        res.json(status);
+        return;
+      }
+    }
+    // Ordinary users never receive internal DB URLs, key flags, model names, or table names
+    res.json({ ready: status.configured });
   });
 
   app.get('/api/memory', async (req, res) => {
@@ -757,6 +956,62 @@ async function createServer() {
     res.json({ items: result.items, limit, offset });
   });
 
+  app.post('/api/memory/conversations/:id/messages', async (req, res) => {
+    if (!checkRateLimit(memoryApiLimiter, req, res)) return;
+    const user = await requireMemoryUser(req, res);
+    if (!user) return;
+    const convId = String(req.params.id || '');
+    const body = (req.body || {}) as {
+      id?: unknown;
+      role?: unknown;
+      content?: unknown;
+      title?: unknown;
+      lastMessagePreview?: unknown;
+      modality?: unknown;
+    };
+    const role = body.role === 'user' || body.role === 'system' ? body.role : 'assistant';
+    const content = typeof body.content === 'string' ? body.content.trim() : '';
+    if (!content) {
+      res.status(400).json({ error: 'Message content is required.' });
+      return;
+    }
+    const modality: 'text' | 'voice' = body.modality === 'voice' ? 'voice' : 'text';
+    const convResult = await upsertConversation(user, {
+      id: convId,
+      title: typeof body.title === 'string' ? body.title : content.slice(0, 64),
+      lastMessagePreview:
+        typeof body.lastMessagePreview === 'string'
+          ? body.lastMessagePreview
+          : content.slice(0, 180),
+      sourceModality: modality,
+    });
+    if (!convResult.ok) {
+      const safeErr = sanitizeErrorMessage(convResult.error || 'Could not save conversation.');
+      console.error('[NEXORA Memory] upsertConversation failed:', safeErr);
+      res.status(convResult.error === 'Invalid conversation ID.' ? 400 : 502).json({
+        error: safeErr,
+      });
+      return;
+    }
+    const msgResult = await saveMessage(user, {
+      id: typeof body.id === 'string' ? body.id : undefined,
+      conversationId: convId,
+      role,
+      content,
+      modality,
+      provider: null,
+    });
+    if (!msgResult.ok) {
+      const safeErr = sanitizeErrorMessage(msgResult.error || 'Could not save message.');
+      console.error('[NEXORA Memory] saveMessage failed:', safeErr);
+      res.status(msgResult.error === 'Invalid conversation ID.' ? 400 : 502).json({
+        error: safeErr,
+      });
+      return;
+    }
+    res.status(201).json({ ok: true, id: msgResult.id });
+  });
+
   app.post('/api/memory/conversations/:id/summary', async (req, res) => {
     if (!checkRateLimit(memoryApiLimiter, req, res)) return;
     const user = await requireMemoryUser(req, res);
@@ -822,6 +1077,37 @@ async function createServer() {
     res.json(data);
   });
 
+  app.get('/api/voice/catalog', (_req, res) => {
+    res.json({ voices: VOICE_PERSONALITIES });
+  });
+
+  app.get('/api/voice/settings', async (req, res) => {
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    res.json(sharedVoiceSettings.get(ownerKey));
+  });
+
+  app.put('/api/voice/settings', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    const body = req.body as Record<string, unknown>;
+    const saved = sharedVoiceSettings.save(ownerKey, {
+      personalityId: typeof body?.personalityId === 'string' ? body.personalityId : undefined,
+      speed: typeof body?.speed === 'number' ? body.speed : undefined,
+      volume: typeof body?.volume === 'number' ? body.volume : undefined,
+      moodMode: typeof body?.moodMode === 'string' ? body.moodMode : undefined,
+      manualMood: typeof body?.manualMood === 'string' ? body.manualMood : undefined,
+      preferredLanguage: typeof body?.preferredLanguage === 'string' ? body.preferredLanguage : undefined,
+    });
+    res.json(saved);
+  });
+
   app.post('/api/tts', async (req, res) => {
     if (!checkRateLimit(mediaApiLimiter, req, res)) return;
     const audioClient = getAudioAiClient();
@@ -834,8 +1120,37 @@ async function createServer() {
       res.status(400).json({ error: 'Please provide text to speak.' });
       return;
     }
+    const { ownerKey } = await resolveImageJobOwner(req, res, false);
+    const savedPrefs = sharedVoiceSettings.get(ownerKey || 'default');
+    const overrideMood =
+      isValidMood(req.body?.manualMood) && req.body?.moodMode === 'manual'
+        ? req.body.manualMood
+        : isValidMood(req.body?.detectedMood) && savedPrefs.moodMode !== 'off' && req.body?.moodMode !== 'off'
+          ? req.body.detectedMood
+          : null;
+
+    // Resolve REAL selected voice identity + mood-adaptive delivery (mood NEVER changes voiceId)
+    const speech = computeEffectiveSpeechParams(
+      {
+        personalityId:
+          typeof req.body?.voiceId === 'string' && req.body.voiceId.trim()
+            ? req.body.voiceId.trim()
+            : savedPrefs.personalityId,
+        speed: typeof req.body?.speed === 'number' ? req.body.speed : savedPrefs.speed,
+        volume: typeof req.body?.volume === 'number' ? req.body.volume : savedPrefs.volume,
+        moodMode:
+          req.body?.moodMode === 'auto' || req.body?.moodMode === 'manual' || req.body?.moodMode === 'off'
+            ? req.body.moodMode
+            : savedPrefs.moodMode,
+        manualMood: isValidMood(req.body?.manualMood) ? req.body.manualMood : savedPrefs.manualMood,
+      },
+      rawText,
+      overrideMood,
+    );
+
     // Strip markdown noise so speech sounds crisp & natural
     const cleaned = rawText
+      .replace(/```[\s\S]*?```/g, ' Code block omitted. ')
       .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1')
       .replace(/[#*_`>~]+/g, ' ')
       .replace(/\s+/g, ' ')
@@ -843,12 +1158,32 @@ async function createServer() {
       .slice(0, 1800);
 
     try {
-      const interaction = await audioClient.interactions.create({
-        model: 'gemini-3.8-flash-lite-tts',
-        input: cleaned,
-        response_format: { type: 'audio', mime_type: 'audio/wav' } as never,
-        store: false,
-      });
+      let interaction: unknown;
+      try {
+        interaction = await audioClient.interactions.create({
+          model: 'gemini-3.8-flash-lite-tts',
+          input: cleaned,
+          response_format: { type: 'audio', mime_type: 'audio/wav' } as never,
+          generation_config: {
+            speech_config: {
+              voice_config: {
+                prebuilt_voice_config: {
+                  voice_name: speech.voice.providerVoiceId,
+                },
+              },
+            },
+          } as never,
+          store: false,
+        });
+      } catch {
+        // Safe fallback if model ignores optional generation_config wrapper
+        interaction = await audioClient.interactions.create({
+          model: 'gemini-3.8-flash-lite-tts',
+          input: cleaned,
+          response_format: { type: 'audio', mime_type: 'audio/wav' } as never,
+          store: false,
+        });
+      }
       const outAudio = (interaction as unknown as {
         output_audio?: { data?: string; mime_type?: string };
       }).output_audio;
@@ -861,6 +1196,10 @@ async function createServer() {
       res.setHeader('Content-Type', mimeType);
       res.setHeader('Content-Length', String(audioBuffer.length));
       res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Nexora-Voice-Id', speech.voice.id);
+      res.setHeader('X-Nexora-Mood', speech.mood.mood);
+      res.setHeader('X-Nexora-Rate', String(speech.playbackRate));
+      res.setHeader('X-Nexora-Volume', String(speech.volume));
       res.send(audioBuffer);
     } catch (err) {
       const status =
@@ -1094,6 +1433,7 @@ async function createServer() {
     const body = req.body as {
       founder?: { name?: unknown; role?: unknown };
       coFounder?: { name?: unknown; role?: unknown };
+      ceo?: { name?: unknown; role?: unknown };
     };
     try {
       const updated = await sharedPlatformIdentity.updateByAdmin({
@@ -1101,6 +1441,8 @@ async function createServer() {
         founderRole: body?.founder?.role,
         coFounderName: body?.coFounder?.name,
         coFounderRole: body?.coFounder?.role,
+        ceoName: body?.ceo?.name,
+        ceoRole: body?.ceo?.role,
         adminEmail: adminUser?.email || 'admin',
       });
       res.json(updated);
@@ -1161,13 +1503,55 @@ async function createServer() {
       return;
     }
     const rawKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+    if (!rawKey) {
+      res.status(400).json({ error: 'API key cannot be empty. Use Remove key to clear a session key.' });
+      return;
+    }
     if (rawKey.length > 512) {
       res.status(400).json({ error: 'API key exceeds maximum allowed length.' });
       return;
     }
     // Stored strictly in server process memory — never persisted to Firestore/disk or echoed back
     sharedRouter.state.setMemoryKey(id, rawKey);
+    sharedSystemMonitor.record({
+      category: 'admin',
+      action: 'provider_key_updated',
+      actor: 'admin',
+      outcome: 'ok',
+      severity: 'warn',
+      detail: `Session API key updated for provider slot "${id}".`,
+    });
     res.json({ ok: true, snapshot: sharedRouter.state.getSnapshot() });
+  });
+
+  app.delete('/api/admin/providers/:id/credential', requireAdmin, (req, res) => {
+    const id = req.params.id;
+    if (typeof id !== 'string' || !isValidProviderId(id)) {
+      res.status(400).json({ error: 'Unknown provider identifier.' });
+      return;
+    }
+    const result = sharedRouter.state.removeMemoryKey(id);
+    sharedSystemMonitor.record({
+      category: 'admin',
+      action: 'provider_key_removed',
+      actor: 'admin',
+      outcome: 'ok',
+      severity: 'warn',
+      detail: `Session override removal requested for provider slot "${id}" (removed=${result.removedMemoryKey}).`,
+    });
+    const message = result.removedMemoryKey
+      ? result.envKeyStillPresent
+        ? 'Session override removed. The permanent environment secret is still active; update or remove it in Server Secrets / Firebase Secret Manager.'
+        : 'Session API key removed from server memory.'
+      : result.envKeyStillPresent
+        ? 'No session override is active. This key comes from Server Secrets / environment variables and must be removed there.'
+        : 'No API key is configured for this provider.';
+    res.json({
+      ok: true,
+      ...result,
+      message,
+      snapshot: sharedRouter.state.getSnapshot(),
+    });
   });
 
   app.post('/api/admin/providers/:id/test', requireAdmin, async (req, res) => {
@@ -1425,11 +1809,83 @@ async function createServer() {
     });
 
     if (!outcome.ok) {
+      if (
+        shouldFallbackToReferencePhoto({
+          errorKind: outcome.error.kind,
+          mode,
+          hasReferenceImage: hasValidRef,
+          forceAi: body?.forceAi === true,
+        })
+      ) {
+        const fallbackQuery = buildFallbackPhotoQuery(rawPrompt) || rawPrompt;
+        const isAsciiFallback = !/[^\x00-\x7F]/.test(fallbackQuery);
+        const fallbackPhoto = await searchFreeWatermarkFreePhoto({
+          query: fallbackQuery,
+          aspectRatio,
+          excludeUrls,
+          signal: abortController.signal,
+          skipAiRewrite: isAsciiFallback,
+        }).catch(() => null);
+
+        if (fallbackPhoto) {
+          const fallbackNotice = formatFallbackNotice({
+            errorKind: outcome.error.kind,
+            source: fallbackPhoto.source,
+            license: fallbackPhoto.license,
+          });
+          res.json({
+            mimeType: fallbackPhoto.mimeType,
+            data: fallbackPhoto.data,
+            width: fallbackPhoto.width,
+            height: fallbackPhoto.height,
+            mode: 'search',
+            aspectRatio,
+            style,
+            quality: 'standard',
+            provider: 'free_photo',
+            model: fallbackPhoto.source,
+            title: fallbackPhoto.title,
+            source: fallbackPhoto.source,
+            license: fallbackPhoto.license,
+            queryUsed: fallbackPhoto.queryUsed,
+            photoUrl: fallbackPhoto.photoUrl,
+            fallbackFrom: outcome.error.kind,
+            fallbackNotice,
+            images: [
+              {
+                mimeType: fallbackPhoto.mimeType,
+                data: fallbackPhoto.data,
+                width: fallbackPhoto.width,
+                height: fallbackPhoto.height,
+                provider: 'free_photo',
+                model: fallbackPhoto.source,
+                aspectRatio,
+                quality: 'standard',
+                style,
+                mode: 'search',
+                title: fallbackPhoto.title,
+                source: fallbackPhoto.source,
+                license: fallbackPhoto.license,
+                photoUrl: fallbackPhoto.photoUrl,
+                queryUsed: fallbackPhoto.queryUsed,
+                fallbackFrom: outcome.error.kind,
+                fallbackNotice,
+                storedId: null,
+                imageUrl: null,
+              },
+            ],
+          });
+          return;
+        }
+      }
+
+      const retryAfterSeconds = buildRetryHintSeconds(outcome.error.kind);
       res.status(outcome.error.httpStatus).json({
         error: outcome.error.message,
         kind: outcome.error.kind,
         needsPaidKey: outcome.error.needsPaidKey,
         retryable: outcome.error.retryable,
+        retryAfterSeconds,
         remainingToday: outcome.remainingToday,
         dailyLimit: outcome.dailyLimit,
       });
@@ -1875,6 +2331,86 @@ async function createServer() {
         });
 
         if (!outcome.ok) {
+          if (
+            shouldFallbackToReferencePhoto({
+              errorKind: outcome.error.kind,
+              mode,
+              hasReferenceImage: hasValidRef,
+              forceAi,
+            })
+          ) {
+            const fallbackQuery = buildFallbackPhotoQuery(rawPrompt) || rawPrompt;
+            const isAsciiFallback = !/[^\x00-\x7F]/.test(fallbackQuery);
+            const fallbackPhoto = await searchFreeWatermarkFreePhoto({
+              query: fallbackQuery,
+              aspectRatio,
+              excludeUrls,
+              signal,
+              skipAiRewrite: isAsciiFallback,
+            }).catch(() => null);
+
+            if (fallbackPhoto) {
+              const fallbackNotice = formatFallbackNotice({
+                errorKind: outcome.error.kind,
+                source: fallbackPhoto.source,
+                license: fallbackPhoto.license,
+              });
+              let storedId: string | null = null;
+              let imageUrl: string | null = null;
+              if (isSupabaseImageStorageConfigured() && supabaseUser) {
+                const saved = await saveGeneratedImageToSupabase(
+                  supabaseUser,
+                  {
+                    data: fallbackPhoto.data,
+                    mimeType: fallbackPhoto.mimeType,
+                    width: fallbackPhoto.width,
+                    height: fallbackPhoto.height,
+                    provider: 'free_photo' as ImageProviderId,
+                    model: fallbackPhoto.source,
+                    aspectRatio,
+                    quality: 'standard',
+                    style,
+                    mode: 'generate',
+                  },
+                  rawPrompt,
+                ).catch(() => null);
+                storedId = saved?.record?.id || null;
+                imageUrl = saved?.record?.image_url || null;
+              }
+              sharedImageJobQueue.complete(
+                job.id,
+                buildJobResultFromProvider({
+                  provider: 'free_photo',
+                  model: fallbackPhoto.source,
+                  images: [
+                    {
+                      mimeType: fallbackPhoto.mimeType,
+                      data: fallbackPhoto.data,
+                      width: fallbackPhoto.width,
+                      height: fallbackPhoto.height,
+                      provider: 'free_photo',
+                      model: fallbackPhoto.source,
+                      aspectRatio,
+                      quality: 'standard',
+                      style,
+                      mode: 'search',
+                      title: fallbackPhoto.title,
+                      source: fallbackPhoto.source,
+                      license: fallbackPhoto.license,
+                      photoUrl: fallbackPhoto.photoUrl,
+                      queryUsed: fallbackPhoto.queryUsed,
+                      fallbackFrom: outcome.error.kind,
+                      fallbackNotice,
+                      storedId,
+                      imageUrl,
+                    },
+                  ],
+                }),
+              );
+              return;
+            }
+          }
+
           sharedImageJobQueue.fail(job.id, outcome.error.kind, outcome.error.message);
           return;
         }
@@ -2058,6 +2594,14 @@ async function createServer() {
       res.status(result.status).json({ error: result.error });
       return;
     }
+    sharedSystemMonitor.record({
+      category: 'agent',
+      action: `task_approval_${decision}`,
+      actor: ownerKey.startsWith('user:') ? 'signed_in_user' : 'session_user',
+      outcome: 'ok',
+      severity: 'info',
+      detail: `Owner ${decision}d sensitive step on task ${id.slice(0, 8)}.`,
+    });
     res.json({ task: result.task });
   });
 
@@ -2116,6 +2660,77 @@ async function createServer() {
     }
     res.json({ task });
   });
+
+  // NEXORA AI — Unified Backend-Only Personal AI OS Routes (/api/os/*)
+  app.use(
+    '/api/os',
+    createOsRouter({
+      orchestrator: sharedNexoraOsOrchestrator,
+      security: sharedSecurityGuardian,
+      workflows: sharedWorkflowEngine,
+      resolveOwner: async (req, res) => {
+        const resolved = await resolveImageJobOwner(req, res, true);
+        return { ownerKey: resolved.ownerKey };
+      },
+      checkRateLimit: (req, res) => checkRateLimit(dataApiLimiter, req, res),
+    }),
+  );
+
+  // NEXORA AI — Backend Intelligence Expansion V2 Routes (/api/os/v2/*)
+  app.use(
+    '/api/os/v2',
+    createV2Router({
+      adaptive: sharedAdaptiveIntelligence,
+      contextOpt: sharedContextOptimization,
+      knowledge: sharedKnowledgeAcquisition,
+      sources: sharedSourceIntelligence,
+      policy: sharedDecisionPolicy,
+      capabilities: sharedCapabilityRegistry,
+      events: sharedEventIntelligence,
+      governor: sharedResourceGovernor,
+      diagnostics: sharedSelfDiagnostics,
+      recovery: sharedContinuityRecovery,
+      brain: sharedBrainEngine,
+      resolveOwner: async (req, res) => {
+        const resolved = await resolveImageJobOwner(req, res, true);
+        return { ownerKey: resolved.ownerKey };
+      },
+      requireAdmin,
+      checkRateLimit: (req, res) => checkRateLimit(dataApiLimiter, req, res),
+    }),
+  );
+
+  // NEXORA AI — Autonomous Learning Brain & Owner Approval Routes (/api/learning/*)
+  app.use(
+    '/api/learning',
+    createLearningRouter({
+      store: sharedLearningBrain,
+      resolveOwner: async (req, res) => {
+        const resolved = await resolveImageJobOwner(req, res, true);
+        return { ownerKey: resolved.ownerKey };
+      },
+      checkRateLimit: (req, res) => checkRateLimit(dataApiLimiter, req, res),
+    }),
+  );
+
+  // NEXORA AI — Backend-Only Autonomous Evolution Engine (/api/evolution/*)
+  app.use(
+    '/api/evolution',
+    createEvolutionRouter({
+      engine: sharedEvolutionEngine,
+      learningBrain: sharedLearningBrain,
+      checkRateLimit: (req, res) => checkRateLimit(dataApiLimiter, req, res),
+    }),
+  );
+
+  // NEXORA AI — Backend-Only Autonomous Self-Development Engine (/api/selfdev/*)
+  app.use(
+    '/api/selfdev',
+    createSelfDevRouter({
+      engine: sharedSelfDevEngine,
+      checkRateLimit: (req, res) => checkRateLimit(dataApiLimiter, req, res),
+    }),
+  );
 
   // Permanent Brain — Project Memory, Knowledge Base & Learned Skills (strictly owner-scoped)
   app.get('/api/brain/summary', async (req, res) => {
@@ -2580,6 +3195,15 @@ async function createServer() {
     res.json(sharedSkyEngine.getStatusSummary(ownerKey, Boolean(getApiKey())));
   });
 
+  app.get('/api/sky/diagnostics', requireAdmin, async (req, res) => {
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    res.json(sharedSkyEngine.getDiagnostics(ownerKey, Boolean(getApiKey())));
+  });
+
   app.put('/api/sky/settings', async (req, res) => {
     if (!req.headers.authorization && !isSameOriginMutation(req)) {
       res.status(403).json({ error: 'Cross-origin request denied.' });
@@ -2761,6 +3385,192 @@ async function createServer() {
       ],
     });
     res.json({ record: updated, spokenText: reply });
+  });
+
+  // --- Central NEXORA AI SKY (JARVIS Mode) Orchestration Turn ---
+  app.post('/api/sky/jarvis/turn', async (req, res) => {
+    if (!checkRateLimit(chatApiLimiter, req, res)) return;
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey, supabaseUser } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    const commandText = typeof req.body?.command === 'string' ? req.body.command.trim() : '';
+    const hintLanguage = typeof req.body?.language === 'string' ? req.body.language.trim() : 'en-IN';
+    const platformInfo = typeof req.body?.platform === 'string' ? req.body.platform.slice(0, 120) : null;
+    const rawSlot = req.body?.pendingSlot as JarvisPendingSlot | null | undefined;
+    const pendingSlot: JarvisPendingSlot | null =
+      rawSlot &&
+      (rawSlot.kind === 'email_body' || rawSlot.kind === 'whatsapp_body') &&
+      typeof rawSlot.recipient === 'string'
+        ? {
+            kind: rawSlot.kind,
+            recipient: rawSlot.recipient.slice(0, 80),
+            emailTo: typeof rawSlot.emailTo === 'string' ? rawSlot.emailTo.slice(0, 120) : undefined,
+            subject: typeof rawSlot.subject === 'string' ? rawSlot.subject.slice(0, 160) : undefined,
+            promptedAt: typeof rawSlot.promptedAt === 'string' ? rawSlot.promptedAt : new Date().toISOString(),
+          }
+        : null;
+
+    if (!commandText || commandText.length > 2000) {
+      res.status(400).json({ error: 'Please speak a command.' });
+      return;
+    }
+
+    const rawCtx = req.body?.sessionContext;
+    const sanitizeStr = (v: unknown, max = 120): string | null =>
+      typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null;
+    const sessionContext =
+      rawCtx && typeof rawCtx === 'object'
+        ? {
+            activeApp: sanitizeStr((rawCtx as Record<string, unknown>).activeApp, 40),
+            previousApp: sanitizeStr((rawCtx as Record<string, unknown>).previousApp, 40),
+            lastSearchSite: sanitizeStr((rawCtx as Record<string, unknown>).lastSearchSite, 40),
+            lastSearchQuery: sanitizeStr((rawCtx as Record<string, unknown>).lastSearchQuery, 200),
+            lastMediaApp: sanitizeStr((rawCtx as Record<string, unknown>).lastMediaApp, 40),
+            lastMediaQuery: sanitizeStr((rawCtx as Record<string, unknown>).lastMediaQuery, 200),
+            lastContact: sanitizeStr((rawCtx as Record<string, unknown>).lastContact, 80),
+            lastContactApp:
+              (rawCtx as Record<string, unknown>).lastContactApp === 'whatsapp' ||
+              (rawCtx as Record<string, unknown>).lastContactApp === 'gmail'
+                ? ((rawCtx as Record<string, unknown>).lastContactApp as 'whatsapp' | 'gmail')
+                : null,
+          }
+        : null;
+
+    const snap = sharedSkyEngine.getSnapshot(ownerKey, Boolean(getApiKey()));
+    const turn = orchestrateJarvisTurn({
+      rawCommand: commandText,
+      languageHint: hintLanguage,
+      connectors: {
+        chromeExtension: snap.connectors.chromeExtension,
+        windowsAgent: snap.connectors.windowsAgent,
+        androidAgent: snap.connectors.androidAgent,
+      },
+      pendingSlot,
+      sessionContext,
+    });
+
+    if (turn.kind === 'stop_all') {
+      sharedVoiceHistoryStore.stopActive(ownerKey);
+      sharedSkyEngine.stopSession(ownerKey, 'stopped', 'Stopped by JARVIS voice command.');
+      for (const t of sharedAgentEngine.listTasks(ownerKey, 10)) {
+        if (t.status === 'pending' || t.status === 'awaiting_approval') {
+          sharedAgentEngine.cancelTask(t.id, ownerKey);
+        }
+      }
+      sharedSkyEngine.broadcastJarvisEvent(ownerKey, {
+        type: 'sky:jarvis_event',
+        kind: 'stop_all',
+        islandState: 'completed',
+        spokenText: turn.spokenText,
+        steps: turn.steps,
+      });
+      res.json({ ...turn, aiReply: null });
+      return;
+    }
+
+    if (turn.kind === 'wake_greeting' || turn.kind === 'ask_followup') {
+      sharedSkyEngine.broadcastJarvisEvent(ownerKey, {
+        type: 'sky:jarvis_event',
+        kind: turn.kind,
+        islandState: turn.islandState,
+        spokenText: turn.spokenText,
+      });
+      res.json({ ...turn, aiReply: null });
+      return;
+    }
+
+    if (turn.kind === 'task_plan') {
+      const record = sharedVoiceHistoryStore.create({
+        ownerKey,
+        userId: supabaseUser?.userId ?? null,
+        commandText,
+        recognizedSpeech: commandText,
+        taskName: turn.steps.map((s) => s.title).slice(0, 2).join(' · ') || 'JARVIS Task',
+        toolUsed: 'jarvis_orchestrator',
+        language: turn.language,
+        platformInfo,
+        status: turn.steps.some((s) => s.requiresConfirmation) ? 'awaiting_confirmation' : 'completed',
+        executionSteps: turn.steps.map((s) => ({
+          label: s.title,
+          status: s.requiresConfirmation ? 'pending' : 'completed',
+          detail: s.detail,
+        })),
+      });
+      sharedSkyEngine.broadcastJarvisEvent(ownerKey, {
+        type: 'sky:jarvis_event',
+        kind: 'task_plan',
+        islandState: turn.islandState,
+        spokenText: turn.spokenText,
+        steps: turn.steps,
+        openUrl: turn.openUrl,
+        openLabel: turn.openLabel,
+        recordId: record.id,
+      });
+      res.json({ ...turn, recordId: record.id, aiReply: null });
+      return;
+    }
+
+    // Conversational fallback via central NEXORA AI model
+    const identityCtx = sharedPlatformIdentity.buildContextBlockForQuery(commandText);
+    const client = getAiClient();
+    let reply = '';
+    if (!client) {
+      reply = 'NEXORA AI backend is not configured yet.';
+    } else {
+      try {
+        const sysLines = [
+          BASE_SYSTEM_INSTRUCTION,
+          'JARVIS voice mode rule: Answer naturally and briefly in 1-2 crisp spoken sentences suitable for reading aloud. Match the user language exactly (Telugu when spoken in Telugu, Hindi when spoken in Hindi, English otherwise). Never claim to have completed a device action that was not executed.',
+          identityCtx || '',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+        const interaction = await client.interactions.create({
+          model: 'gemini-helium',
+          system_instruction: sysLines,
+          input: commandText,
+          store: false,
+        });
+        reply = interaction.output_text?.trim() || "I'm here, please say that again.";
+      } catch (err) {
+        reply = `Sorry, I couldn't reach NEXORA AI right now: ${sanitizeErrorMessage(err)}`;
+      }
+    }
+
+    sharedVoiceHistoryStore.create({
+      ownerKey,
+      userId: supabaseUser?.userId ?? null,
+      commandText,
+      recognizedSpeech: commandText,
+      taskName: commandText.slice(0, 56) || 'Voice conversation',
+      toolUsed: 'nexora_ai',
+      language: turn.language,
+      platformInfo,
+      status: 'completed',
+      aiResponse: reply,
+      resultSummary: reply.slice(0, 180),
+      executionSteps: [{ label: 'Answered via NEXORA AI', status: 'completed' }],
+    });
+
+    sharedSkyEngine.broadcastJarvisEvent(ownerKey, {
+      type: 'sky:jarvis_event',
+      kind: 'conversation',
+      islandState: 'speaking',
+      spokenText: reply,
+    });
+
+    res.json({
+      ...turn,
+      spokenText: reply,
+      islandState: 'speaking',
+      aiReply: reply,
+    });
   });
 
   app.post('/api/sky/voice/command', async (req, res) => {
@@ -3377,7 +4187,7 @@ async function createServer() {
   });
 
   // ---- Unified NEXORA AI Control Center Live Diagnostics (NO simulated states) ----
-  app.get('/api/control-center/diagnostics', async (req, res) => {
+  app.get('/api/control-center/diagnostics', requireAdmin, async (req, res) => {
     const { ownerKey } = await resolveImageJobOwner(req, res, true);
     const [hermes, authProviders] = await Promise.all([
       probeHermesRuntime(),
@@ -3396,7 +4206,7 @@ async function createServer() {
       supabase: {
         state: memoryStatus.configured ? 'CONNECTED' : 'NEEDS CONFIGURATION',
         authConfigured: authProviders.configured,
-        googleSignIn: authProviders.googleEnabled ? 'CONNECTED' : 'NEEDS CONFIGURATION',
+        phoneSignIn: authProviders.phoneEnabled ? 'CONNECTED' : 'NEEDS CONFIGURATION',
         persistenceMode: agentStatus.persistenceMode,
       },
       aiProviders: {
@@ -3502,7 +4312,17 @@ async function createServer() {
     const counts: Record<string, number | null> = {};
     if (srvKey && baseUrl) {
       await Promise.all(
-        ['conversation_history', 'conversation_messages', 'user_memories', 'image_generations'].map(
+        [
+          'conversation_history',
+          'conversation_messages',
+          'conversation_summaries',
+          'user_memories',
+          'memory_embeddings',
+          'project_memory',
+          'knowledge_base',
+          'learned_skills',
+          'image_generations',
+        ].map(
           async (table) => {
             try {
               const r = await fetch(`${baseUrl}/rest/v1/${table}?select=id&limit=1`, {
@@ -3516,7 +4336,7 @@ async function createServer() {
               });
               const cr = r.headers.get('content-range');
               const slash = cr ? cr.lastIndexOf('/') : -1;
-              counts[table] = slash >= 0 ? Number(cr!.slice(slash + 1)) || 0 : null;
+              counts[table] = r.ok && slash >= 0 ? Number(cr!.slice(slash + 1)) || 0 : null;
             } catch {
               counts[table] = null;
             }
@@ -3532,63 +4352,52 @@ async function createServer() {
     });
   });
 
-  // Supabase Auth Bridge (publishable key only + HttpOnly refresh cookie + server-side profile/login sync)
+  // Supabase Auth Bridge (Phone Number + OTP only, HttpOnly refresh cookie + server-side profile/login sync)
   app.get('/api/supabase/auth/providers', async (_req, res) => {
     try {
       res.json(await getSupabaseAuthProviders());
     } catch {
-      res.json({ configured: false, emailEnabled: true, googleEnabled: false });
+      res.json({ configured: false, phoneEnabled: false, emailEnabled: false });
     }
   });
 
-  app.get('/api/supabase/auth/oauth/google', async (req, res) => {
-    try {
-      const providers = await getSupabaseAuthProviders();
-      if (!providers.configured) {
-        res.redirect('/?auth_error=not_configured');
-        return;
-      }
-      if (!providers.googleEnabled) {
-        res.redirect('/?auth_error=google_not_enabled');
-        return;
-      }
-      const url = beginSupabaseGoogleOAuth(req, res);
-      res.redirect(url);
-    } catch {
-      res.redirect('/?auth_error=google_start_failed');
-    }
-  });
-
-  app.get('/api/supabase/auth/callback', async (req, res) => {
-    try {
-      const result = await completeSupabaseGoogleOAuthCallback(req, res);
-      if (result.ok) {
-        res.redirect('/?auth_status=signed_in');
-      } else {
-        const msg = encodeURIComponent(result.error || 'Google sign-in failed.');
-        res.redirect(`/?auth_error=${msg}`);
-      }
-    } catch {
-      res.redirect('/?auth_error=google_callback_failed');
-    }
-  });
-
-  app.post('/api/supabase/auth/google/id-token', async (req, res) => {
+  app.post('/api/supabase/auth/phone/send', async (req, res) => {
     if (!isSameOriginMutation(req)) {
-      res.status(403).json({ error: 'Cross-origin request denied.' });
+      res.status(403).json({ ok: false, error: 'Cross-origin request denied.' });
       return;
     }
     try {
-      const session = await exchangeGoogleIdTokenForSupabase(req.body?.idToken, req, res);
+      const result = await sendSupabasePhoneOtp(req.body?.phone, req);
+      const status = result.ok ? 200 : result.retryAfterSeconds ? 429 : 400;
+      res.status(status).json(result);
+    } catch {
+      res.status(500).json({ ok: false, error: 'Could not send OTP right now. Please try again.' });
+    }
+  });
+
+  app.post('/api/supabase/auth/phone/verify', async (req, res) => {
+    if (!isSameOriginMutation(req)) {
+      res.status(403).json({
+        authenticated: false,
+        configured: true,
+        user: null,
+        accessToken: null,
+        expiresAt: null,
+        error: 'Cross-origin request denied.',
+      });
+      return;
+    }
+    try {
+      const session = await verifySupabasePhoneOtp(req.body?.phone, req.body?.code, req, res);
       res.status(session.authenticated ? 200 : 400).json(session);
-    } catch (err) {
+    } catch {
       res.status(500).json({
         authenticated: false,
         configured: true,
         user: null,
         accessToken: null,
         expiresAt: null,
-        error: err instanceof Error ? err.message : 'Google sign-in sync failed.',
+        error: 'OTP verification failed. Please try again.',
       });
     }
   });
@@ -3689,7 +4498,7 @@ async function createServer() {
       return;
     }
 
-    const unifiedMessages: UnifiedChatMessage[] = body.messages
+    const rawUnifiedMessages: UnifiedChatMessage[] = body.messages
       .filter(
         (m): m is IncomingMessage =>
           Boolean(m) &&
@@ -3709,10 +4518,14 @@ async function createServer() {
                     Boolean(a) &&
                     typeof a.data === 'string' &&
                     typeof a.mimeType === 'string' &&
+                    a.data.length > 0 &&
                     a.data.length <= 7_000_000,
                 )
             : undefined,
       }));
+
+    // Keep actual image bytes for the most recent 2 image-bearing turns so follow-up questions see the image
+    const unifiedMessages = pruneMessagesForVisionContext(rawUnifiedMessages, 2);
 
     if (unifiedMessages.length === 0) {
       res.status(400).json({ error: 'No valid message content found.' });
@@ -3734,12 +4547,16 @@ async function createServer() {
     const lastUserMessage = [...unifiedMessages].reverse().find((m) => m.role === 'user');
     const lastUserText = lastUserMessage?.content || '';
     const liveIntents = detectLiveQueryIntents(lastUserText);
+    const hasAnyImage = hasImageAttachments(unifiedMessages);
+    const visualDecision = shouldIncludeVisualExplanation(lastUserText, hasAnyImage);
+    const multimodalGuidance = buildMultimodalGuidanceBlock(unifiedMessages, lastUserText);
+    const detectedMood = detectConversationalMood(lastUserText);
 
-    // Optional authenticated Supabase permanent memory retrieval (shared across all AI providers)
-    const memoryEnabled = body.memoryEnabled !== false && isSupabaseMemoryConfigured();
-    const memoryUser = memoryEnabled
-      ? await verifySupabaseUserToken(req.headers.authorization)
-      : null;
+    // Automatic backend memory retrieval & saving (local persistent vault + optional Supabase pgvector sync)
+    const memoryEnabled = body.memoryEnabled !== false;
+    const { ownerKey: chatOwnerKey, supabaseUser: resolvedSupabaseUser } =
+      await resolveImageJobOwner(req, res, true);
+    const memoryUser = memoryEnabled && isSupabaseMemoryConfigured() ? resolvedSupabaseUser : null;
     const conversationId =
       typeof body.conversationId === 'string' && isValidConversationId(body.conversationId)
         ? body.conversationId.trim()
@@ -3752,18 +4569,23 @@ async function createServer() {
     if (liveIntents.market) {
       contextTasks.push(fetchCompactMarketContext());
     }
-    if (memoryUser && lastUserText.trim()) {
-      contextTasks.push(
-        retrieveWorkingMemory(memoryUser, lastUserText, getAiClient())
-          .then((bundle) => buildWorkingMemoryPromptBlock(bundle) || null)
-          .catch(() => null),
-      );
-      const brainBlock = sharedBrainEngine.buildPromptContextBlock(
-        `user:${memoryUser.userId}`,
-        lastUserText,
-      );
-      if (brainBlock) {
-        contextTasks.push(Promise.resolve(brainBlock));
+    if (memoryEnabled && lastUserText.trim()) {
+      if (memoryUser) {
+        contextTasks.push(
+          retrieveWorkingMemory(memoryUser, lastUserText, getAiClient())
+            .then((bundle) => buildWorkingMemoryPromptBlock(bundle) || null)
+            .catch(() => null),
+        );
+      }
+      if (chatOwnerKey) {
+        const brainBlock = sharedBrainEngine.buildPromptContextBlock(chatOwnerKey, lastUserText);
+        if (brainBlock) {
+          contextTasks.push(Promise.resolve(brainBlock));
+        }
+        const vaultBlock = sharedMemoryVault.buildRecallPromptBlock(chatOwnerKey, lastUserText, 2400);
+        if (vaultBlock) {
+          contextTasks.push(Promise.resolve(vaultBlock));
+        }
       }
     }
     if (body.webSearchEnabled && lastUserText.trim()) {
@@ -3787,11 +4609,29 @@ async function createServer() {
 
     const systemParts = [BASE_SYSTEM_INSTRUCTION];
     if (styleNote) systemParts.push(styleNote);
+    systemParts.push(buildConversationalMoodPromptBlock(detectedMood));
+    const tonePref = chatOwnerKey ? sharedLearningBrain.getTonePreference(chatOwnerKey) : null;
+    const adaptiveTone = detectAdaptiveTone(lastUserText, tonePref?.overrideMode || 'auto');
+    systemParts.push(buildAdaptiveTonePromptBlock(adaptiveTone, tonePref));
+    const selfKnowledgeBlock = sharedLearningBrain.buildSelfKnowledgePromptBlock(
+      lastUserText,
+      chatOwnerKey || 'system',
+    );
+    if (selfKnowledgeBlock) {
+      systemParts.push(selfKnowledgeBlock);
+    }
+    const verifiedKnowledgeBlock = sharedLearningBrain.buildVerifiedKnowledgePromptBlock(lastUserText);
+    if (verifiedKnowledgeBlock) {
+      systemParts.push(verifiedKnowledgeBlock);
+    }
     if (typeof body.userName === 'string' && body.userName.trim()) {
       systemParts.push(`The user's display name is ${body.userName.trim().slice(0, 80)}.`);
     }
     if (typeof body.customInstructions === 'string' && body.customInstructions.trim()) {
       systemParts.push(`User preferences:\n${body.customInstructions.trim().slice(0, 1000)}`);
+    }
+    if (multimodalGuidance) {
+      systemParts.push(multimodalGuidance);
     }
     for (const ctxBlock of resolvedContexts) {
       systemParts.push(ctxBlock);
@@ -3817,6 +4657,19 @@ async function createServer() {
       }
     });
 
+    // Retrieve up to 3 real verified reference photographs in parallel ONLY for visual real-world topics
+    const refVisualDecision = shouldRetrieveReferencePhotos(lastUserText, hasAnyImage);
+    const refVisualsPromise = refVisualDecision.retrieve
+      ? Promise.race([
+          searchReferenceVisualGallery({
+            query: refVisualDecision.query,
+            limit: 3,
+            signal: requestAbort.signal,
+          }).catch(() => []),
+          new Promise<[]>(resolve => setTimeout(() => resolve([]), 4000)),
+        ])
+      : Promise.resolve([]);
+
     let assistantAccumulated = '';
     try {
       const outcome = await sharedRouter.routeChatStream(
@@ -3836,45 +4689,94 @@ async function createServer() {
         },
       );
 
-      // Never expose provider names in normal chat SSE responses
+      // Emit strictly white-labeled metadata — never expose third-party provider names to users
       if (outcome.ok) {
+        if (refVisualDecision.retrieve && !requestAbort.signal.aborted) {
+          const visuals = await refVisualsPromise;
+          if (visuals.length > 0) {
+            writeEvent({ type: 'visuals', items: visuals });
+          }
+        }
+        const metaPayload: Record<string, unknown> = { type: 'meta', brand: 'NEXORA AI' };
+        if (detectedMood.mood !== 'neutral' && detectedMood.confidence >= 0.65) {
+          metaPayload.mood = detectedMood.mood;
+        }
+        if (visualDecision.kind !== 'none') {
+          metaPayload.visualKind = visualDecision.kind;
+        }
+        writeEvent(metaPayload);
         writeEvent({ type: 'done' });
-        if (memoryUser && lastUserText.trim() && assistantAccumulated.trim()) {
-          // Persist text turn + extract permanent memories asynchronously (never blocks response)
-          void (async () => {
-            await upsertConversation(memoryUser, {
-              id: conversationId,
-              title: lastUserText.slice(0, 64),
-              lastMessagePreview: assistantAccumulated.slice(0, 180),
-              sourceModality: 'text',
-            });
-            await saveMessage(memoryUser, {
-              conversationId,
-              role: 'user',
-              content: lastUserText,
-              modality: 'text',
-              provider: outcome.providerId,
-            });
-            await saveMessage(memoryUser, {
-              conversationId,
-              role: 'assistant',
-              content: assistantAccumulated,
-              modality: 'text',
-              provider: outcome.providerId,
-            });
-            if (!isFounderOverwriteAttempt(lastUserText) && !isProtectedPlatformIdentityFact(lastUserText)) {
-              await extractAndSaveTurnMemories(memoryUser, getAiClient(), {
+        if (memoryEnabled && lastUserText.trim() && assistantAccumulated.trim()) {
+          // Always save live turn to persistent owner-isolated vault (supports Firebase, Supabase & guest sessions)
+          if (chatOwnerKey && !isFounderOverwriteAttempt(lastUserText) && !isProtectedPlatformIdentityFact(lastUserText)) {
+            try {
+              sharedMemoryVault.appendLiveTurn(chatOwnerKey, {
                 conversationId,
                 userText: lastUserText,
                 assistantText: assistantAccumulated,
                 modality: 'text',
+              });
+            } catch {
+              // Non-fatal
+            }
+          }
+          if (memoryUser) {
+            // Also sync to Supabase PostgreSQL + pgvector when Supabase JWT is present
+            void (async () => {
+              const convRes = await upsertConversation(memoryUser, {
+                id: conversationId,
+                title: lastUserText.slice(0, 64),
+                lastMessagePreview: assistantAccumulated.slice(0, 180),
+                sourceModality: 'text',
+              });
+              if (!convRes.ok) {
+                throw new Error(convRes.error || 'upsertConversation failed');
+              }
+              const userMsgRes = await saveMessage(memoryUser, {
+                conversationId,
+                role: 'user',
+                content: lastUserText,
+                modality: 'text',
                 provider: outcome.providerId,
               });
-            }
-            if (unifiedMessages.length >= 5 && unifiedMessages.length % 6 === 5) {
-              await generateAndSaveSummary(memoryUser, conversationId, getAiClient());
-            }
-          })().catch(() => {});
+              if (!userMsgRes.ok) {
+                throw new Error(userMsgRes.error || 'saveMessage(user) failed');
+              }
+              const assistantMsgRes = await saveMessage(memoryUser, {
+                conversationId,
+                role: 'assistant',
+                content: assistantAccumulated,
+                modality: 'text',
+                provider: outcome.providerId,
+              });
+              if (!assistantMsgRes.ok) {
+                throw new Error(assistantMsgRes.error || 'saveMessage(assistant) failed');
+              }
+              if (!isFounderOverwriteAttempt(lastUserText) && !isProtectedPlatformIdentityFact(lastUserText)) {
+                await extractAndSaveTurnMemories(memoryUser, getAiClient(), {
+                  conversationId,
+                  userText: lastUserText,
+                  assistantText: assistantAccumulated,
+                  modality: 'text',
+                  provider: outcome.providerId,
+                });
+              }
+              if (unifiedMessages.length >= 5 && unifiedMessages.length % 6 === 5) {
+                await generateAndSaveSummary(memoryUser, conversationId, getAiClient());
+              }
+            })().catch((err: unknown) => {
+              const safeErr = sanitizeErrorMessage(err);
+              console.error('[NEXORA Chat] Supabase persistence failed:', safeErr);
+              sharedSystemMonitor.record({
+                category: 'security',
+                action: 'supabase_chat_save_failed',
+                actor: 'authenticated_user',
+                outcome: 'failed',
+                severity: 'warn',
+                detail: `Conversation ${conversationId} save failed: ${safeErr.slice(0, 160)}`,
+              });
+            });
+          }
         }
       } else if (outcome.code !== 'aborted') {
         writeEvent({
@@ -3893,6 +4795,316 @@ async function createServer() {
         res.end();
       }
     }
+  });
+
+  // ── Unified Multi-Brain Orchestration & Admin-Only Diagnostics ───────────
+  app.get('/api/ai/usage', requireAdmin, async (req, res) => {
+    if (!checkRateLimit(dataApiLimiter, req, res)) return;
+    res.json(sharedMultiBrain.getUsageSummary());
+  });
+
+  app.get('/api/ai/providers/health', requireAdmin, async (req, res) => {
+    if (!checkRateLimit(chatApiLimiter, req, res)) return;
+    try {
+      const report = await sharedMultiBrain.testAllProviders();
+      res.json(report);
+    } catch (err) {
+      res.status(500).json({ error: sanitizeErrorMessage(err) });
+    }
+  });
+
+  app.post('/api/multi-brain/chat', async (req, res) => {
+    if (!checkRateLimit(chatApiLimiter, req, res)) return;
+    if (!isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+
+    const body = req.body as {
+      messages?: IncomingMessage[];
+      customInstructions?: string;
+      userName?: string;
+      responseStyle?: 'balanced' | 'concise' | 'detailed';
+      webSearchEnabled?: boolean;
+      multiBrainEnabled?: boolean;
+      selectedProvider?: 'auto' | 'claude' | 'openai' | 'gemini';
+    };
+
+    if (!body || !Array.isArray(body.messages) || body.messages.length === 0) {
+      res.status(400).json({ error: 'Please provide at least one message.' });
+      return;
+    }
+
+    const rawUnifiedMessages: UnifiedChatMessage[] = body.messages
+      .filter(
+        (m): m is IncomingMessage =>
+          Boolean(m) &&
+          (m.role === 'user' || m.role === 'assistant') &&
+          typeof m.content === 'string',
+      )
+      .slice(-24)
+      .map((m) => ({
+        role: m.role,
+        content: m.content.slice(0, 16_000),
+        attachments:
+          m.role === 'user' && Array.isArray(m.attachments)
+            ? m.attachments
+                .slice(0, 4)
+                .filter(
+                  (a): a is IncomingAttachment =>
+                    Boolean(a) &&
+                    typeof a.data === 'string' &&
+                    typeof a.mimeType === 'string' &&
+                    a.data.length > 0 &&
+                    a.data.length <= 7_000_000,
+                )
+            : undefined,
+      }));
+
+    const unifiedMessages = pruneMessagesForVisionContext(rawUnifiedMessages, 2);
+
+    if (unifiedMessages.length === 0) {
+      res.status(400).json({ error: 'No valid message content found.' });
+      return;
+    }
+
+    const responseStyle: 'balanced' | 'concise' | 'detailed' =
+      body.responseStyle === 'concise' || body.responseStyle === 'detailed'
+        ? body.responseStyle
+        : 'balanced';
+
+    const lastUserMessage = [...unifiedMessages].reverse().find((m) => m.role === 'user');
+    const lastUserText = lastUserMessage?.content || '';
+
+    const contextTasks: Array<Promise<string | null>> = [
+      buildLiveContextBlock(lastUserText),
+      sharedPlatformIdentity.buildContextBlockForQuery(lastUserText),
+    ];
+    if (body.webSearchEnabled && lastUserText.trim()) {
+      contextTasks.push(
+        performLiveWebSearch(lastUserText).then((searchRes) => {
+          if (searchRes.results.length === 0) return null;
+          const lines = [
+            'LIVE WEB SEARCH RESULTS (cite exact markdown links & sources; never invent URLs):',
+          ];
+          for (const r of searchRes.results.slice(0, 7)) {
+            lines.push(`- ${r.title} (${r.source}${r.publishedAt ? ` • ${r.publishedAt}` : ''}) — ${r.snippet} — ${r.url}`);
+          }
+          return lines.join('\n');
+        }),
+      );
+    }
+
+    const resolvedContexts = (await Promise.all(contextTasks)).filter(
+      (c): c is string => Boolean(c),
+    );
+    const systemParts = [BASE_SYSTEM_INSTRUCTION];
+    if (typeof body.userName === 'string' && body.userName.trim()) {
+      systemParts.push(`The user's display name is ${body.userName.trim().slice(0, 80)}.`);
+    }
+    if (typeof body.customInstructions === 'string' && body.customInstructions.trim()) {
+      systemParts.push(`User preferences:\n${body.customInstructions.trim().slice(0, 1000)}`);
+    }
+    for (const ctxBlock of resolvedContexts) {
+      systemParts.push(ctxBlock);
+    }
+
+    const controller = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
+
+    const selectedProvider =
+      body.selectedProvider === 'claude' ||
+      body.selectedProvider === 'openai' ||
+      body.selectedProvider === 'gemini'
+        ? body.selectedProvider
+        : 'auto';
+
+    try {
+      const outcome = await sharedMultiBrain.execute({
+        multiBrainEnabled: Boolean(body.multiBrainEnabled),
+        selectedProvider,
+        request: {
+          messages: unifiedMessages,
+          systemInstruction: systemParts.join('\n\n'),
+          responseStyle,
+          signal: controller.signal,
+        },
+      });
+      if (!outcome.ok) {
+        res.status(503).json({
+          ok: false,
+          error: 'NEXORA AI is temporarily unavailable. Please try again shortly.',
+          brand: 'NEXORA AI',
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        text: outcome.text,
+        brand: 'NEXORA AI',
+      });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: sanitizeErrorMessage(err) });
+    }
+  });
+
+  // ── Real Claude → FFmpeg Video Editing Pipeline ───────────────────────────
+  app.post(
+    '/api/video/upload',
+    express.raw({
+      type: ['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v', 'application/octet-stream'],
+      limit: `${MAX_VIDEO_UPLOAD_BYTES}b`,
+    }),
+    async (req, res) => {
+      if (!checkRateLimit(chatApiLimiter, req, res)) return;
+      if (!isSameOriginMutation(req)) {
+        res.status(403).json({ error: 'Cross-origin request denied.' });
+        return;
+      }
+      const { ownerKey } = await resolveImageJobOwner(req, res, true);
+      if (!ownerKey) {
+        res.status(401).json({ error: 'Unable to establish secure upload session.' });
+        return;
+      }
+
+      const rawBody = req.body;
+      if (!Buffer.isBuffer(rawBody) || rawBody.length === 0) {
+        res.status(400).json({ error: 'Please send a valid binary video file.' });
+        return;
+      }
+
+      const contentType = String(req.headers['content-type'] || 'video/mp4')
+        .split(';')[0]
+        .trim()
+        .toLowerCase();
+      if (contentType !== 'application/octet-stream' && !ALLOWED_VIDEO_MIME.has(contentType)) {
+        res.status(400).json({ error: 'Unsupported video type. Upload MP4, MOV, or WebM.' });
+        return;
+      }
+
+      const rawFilename = String(req.headers['x-file-name'] || 'video.mp4');
+      let decodedName = rawFilename;
+      try {
+        decodedName = decodeURIComponent(rawFilename);
+      } catch {
+        decodedName = rawFilename;
+      }
+
+      try {
+        const stored = await sharedVideoJobManager.storeUpload({
+          ownerKey,
+          originalName: decodedName.slice(0, 120),
+          mimeType: contentType === 'application/octet-stream' ? 'video/mp4' : contentType,
+          buffer: rawBody,
+        });
+        res.json({
+          ok: true,
+          upload: {
+            uploadId: stored.uploadId,
+            originalName: stored.originalName,
+            mimeType: stored.mimeType,
+            sizeBytes: stored.sizeBytes,
+            probe: stored.probe,
+          },
+        });
+      } catch (err) {
+        res.status(400).json({ ok: false, error: sanitizeErrorMessage(err) });
+      }
+    },
+  );
+
+  app.post('/api/video/edit', async (req, res) => {
+    if (!checkRateLimit(chatApiLimiter, req, res)) return;
+    if (!isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, false);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Upload session not found. Please re-upload the video.' });
+      return;
+    }
+
+    const uploadId = typeof req.body?.uploadId === 'string' ? req.body.uploadId.trim() : '';
+    const instruction =
+      typeof req.body?.instruction === 'string' ? req.body.instruction.slice(0, 2000) : '';
+    if (!/^vid_[0-9a-f]{20}$/.test(uploadId)) {
+      res.status(400).json({ error: 'Invalid upload identifier.' });
+      return;
+    }
+
+    const upload = sharedVideoJobManager.getUpload(uploadId, ownerKey);
+    if (!upload) {
+      res.status(404).json({ error: 'Uploaded video not found or expired.' });
+      return;
+    }
+
+    try {
+      const planOutcome = await planVideoEdit({
+        instruction,
+        probe: upload.probe,
+        providerState: sharedRouter.state,
+      });
+      const job = sharedVideoJobManager.createJob({
+        upload,
+        plan: planOutcome.plan,
+        plannerUsed: planOutcome.plannerUsed,
+        plannerLabel: planOutcome.plannerLabel,
+        plannerNote: planOutcome.note,
+      });
+      res.status(202).json({ ok: true, job: sharedVideoJobManager.publicView(job) });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: sanitizeErrorMessage(err) });
+    }
+  });
+
+  app.get('/api/video/jobs/:jobId', async (req, res) => {
+    if (!checkRateLimit(dataApiLimiter, req, res)) return;
+    const { ownerKey } = await resolveImageJobOwner(req, res, false);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Unauthorized.' });
+      return;
+    }
+    const jobId = String(req.params.jobId || '').trim();
+    if (!/^vjob_[0-9a-f]{20}$/.test(jobId)) {
+      res.status(400).json({ error: 'Invalid job ID.' });
+      return;
+    }
+    const job = sharedVideoJobManager.getJob(jobId, ownerKey);
+    if (!job) {
+      res.status(404).json({ error: 'Video job not found.' });
+      return;
+    }
+    res.json({ ok: true, job: sharedVideoJobManager.publicView(job) });
+  });
+
+  app.get('/api/video/jobs/:jobId/download', async (req, res) => {
+    if (!checkRateLimit(dataApiLimiter, req, res)) return;
+    const { ownerKey } = await resolveImageJobOwner(req, res, false);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Unauthorized.' });
+      return;
+    }
+    const jobId = String(req.params.jobId || '').trim();
+    if (!/^vjob_[0-9a-f]{20}$/.test(jobId)) {
+      res.status(400).json({ error: 'Invalid job ID.' });
+      return;
+    }
+    const info = sharedVideoJobManager.getDownloadPath(jobId, ownerKey);
+    if (!info) {
+      res.status(404).json({ error: 'Rendered video is not available yet or expired.' });
+      return;
+    }
+    const isInline = req.query.inline === '1';
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader(
+      'Content-Disposition',
+      `${isInline ? 'inline' : 'attachment'}; filename="${info.filename}"`,
+    );
+    res.sendFile(info.filePath);
   });
 
   app.post('/api/mcp/probe', async (req, res) => {
@@ -3966,10 +5178,544 @@ async function createServer() {
     }
   });
 
+  // ---------- Advanced Intelligence Modules, Knowledge Graph, Time Travel & System Monitor ----------
+
+  app.get('/api/intelligence/status', (_req, res) => {
+    const snap = sharedRouter.state.getSnapshot();
+    const healthyCount = snap.providers.filter(
+      (p) => p.configured && p.enabled && (p.metrics.health === 'healthy' || p.metrics.lastProbeOk === true),
+    ).length;
+    res.json({
+      brand: 'NEXORA AI',
+      modules: getIntelligenceModulesStatus({
+        healthyProviderCount: healthyCount,
+        webSearchAvailable: true,
+      }),
+    });
+  });
+
+  app.post('/api/intelligence/sandbox/evaluate', (req, res) => {
+    if (!checkRateLimit(dataApiLimiter, req, res)) return;
+    const action = typeof req.body?.action === 'string' ? req.body.action : '';
+    const target = typeof req.body?.target === 'string' ? req.body.target : undefined;
+    const payload = typeof req.body?.payload === 'string' ? req.body.payload : undefined;
+    if (!action.trim()) {
+      res.status(400).json({ error: 'Provide an action description to evaluate.' });
+      return;
+    }
+    const result = evaluateActionSandbox({ action, target, payload });
+    if (result.decision === 'block') {
+      sharedSystemMonitor.record({
+        category: 'security',
+        action: 'sandbox_blocked',
+        actor: 'client',
+        outcome: 'blocked',
+        severity: 'critical',
+        detail: result.reasons[0] || 'Unsafe action blocked by Action Sandbox.',
+      });
+    }
+    res.json(result);
+  });
+
+  app.post('/api/intelligence/truth-verify', async (req, res) => {
+    if (!checkRateLimit(dataApiLimiter, req, res)) return;
+    const text = typeof req.body?.text === 'string' ? req.body.text : '';
+    const maxClaims = typeof req.body?.maxClaims === 'number' ? req.body.maxClaims : 4;
+    if (!text.trim()) {
+      res.status(400).json({ error: 'Provide text containing claims to verify.' });
+      return;
+    }
+    const report = await verifyClaims({
+      text,
+      maxClaims,
+      searchFn: async (query) => {
+        const out = await performLiveWebSearch(query);
+        return out.results.map((r) => ({
+          title: r.title,
+          url: r.url,
+          snippet: r.snippet,
+        }));
+      },
+    });
+    res.json(report);
+  });
+
+  app.post('/api/intelligence/language-bridge', (req, res) => {
+    if (!checkRateLimit(dataApiLimiter, req, res)) return;
+    const text = typeof req.body?.text === 'string' ? req.body.text : '';
+    const targetLanguage =
+      typeof req.body?.targetLanguage === 'string' ? req.body.targetLanguage : undefined;
+    if (!text.trim()) {
+      res.status(400).json({ error: 'Provide text for language detection and framing.' });
+      return;
+    }
+    res.json(detectAndPlanLanguageBridge({ text, targetLanguage }));
+  });
+
+  app.post('/api/intelligence/plan', (req, res) => {
+    if (!checkRateLimit(dataApiLimiter, req, res)) return;
+    const goal = typeof req.body?.goal === 'string' ? req.body.goal : '';
+    if (!goal.trim()) {
+      res.status(400).json({ error: 'Provide a goal to plan.' });
+      return;
+    }
+    res.json(buildAutonomousPlan(goal));
+  });
+
+  app.post('/api/intelligence/council', async (req, res) => {
+    if (!checkRateLimit(chatApiLimiter, req, res)) return;
+    const question = typeof req.body?.question === 'string' ? req.body.question : '';
+    const style =
+      req.body?.responseStyle === 'concise' || req.body?.responseStyle === 'detailed'
+        ? req.body.responseStyle
+        : 'balanced';
+    if (!question.trim()) {
+      res.status(400).json({ error: 'Provide a question for NEXORA AI reasoning.' });
+      return;
+    }
+    const outcome = await runBrainCouncil({
+      question,
+      orchestrator: sharedMultiBrain,
+      responseStyle: style,
+    });
+    sharedSystemMonitor.record({
+      category: 'intelligence',
+      action: 'brain_council_query',
+      actor: 'client',
+      outcome: outcome.ok ? 'ok' : 'failed',
+      severity: 'info',
+      detail: `Mode=${outcome.mode}, perspectives=${outcome.activePerspectives}.`,
+    });
+    res.status(outcome.ok ? 200 : 503).json(outcome);
+  });
+
+  app.get('/api/intelligence/radar', async (req, res) => {
+    const { ownerKey } = await resolveImageJobOwner(req, res, false);
+    const projects = ownerKey ? sharedBrainEngine.listProjects(ownerKey) : [];
+    const tasks = ownerKey ? sharedAgentEngine.listTasks(ownerKey, 50) : [];
+    res.json(buildLifeRadar({ projects, tasks }));
+  });
+
+  app.post('/api/intelligence/dream', async (req, res) => {
+    const { ownerKey } = await resolveImageJobOwner(req, res, false);
+    const projects = ownerKey ? sharedBrainEngine.listProjects(ownerKey) : [];
+    const knowledge = ownerKey ? sharedBrainEngine.listKnowledge(ownerKey) : [];
+    const tasks = ownerKey ? sharedAgentEngine.listTasks(ownerKey, 50) : [];
+    sharedSystemMonitor.markDreamRun();
+    res.json(runDreamConsolidation({ projects, knowledge, tasks }));
+  });
+
+  app.get('/api/intelligence/twin', async (req, res) => {
+    const { ownerKey } = await resolveImageJobOwner(req, res, false);
+    const projects = ownerKey ? sharedBrainEngine.listProjects(ownerKey) : [];
+    const knowledge = ownerKey ? sharedBrainEngine.listKnowledge(ownerKey) : [];
+    const skills = ownerKey ? sharedBrainEngine.listSkills(ownerKey) : [];
+    const tasks = ownerKey ? sharedAgentEngine.listTasks(ownerKey, 50) : [];
+    res.json(buildDigitalTwinProfile({ projects, knowledge, skills, tasks }));
+  });
+
+  app.get('/api/intelligence/predictions', async (req, res) => {
+    const { ownerKey } = await resolveImageJobOwner(req, res, false);
+    const projects = ownerKey ? sharedBrainEngine.listProjects(ownerKey) : [];
+    const knowledge = ownerKey ? sharedBrainEngine.listKnowledge(ownerKey) : [];
+    const tasks = ownerKey ? sharedAgentEngine.listTasks(ownerKey, 50) : [];
+    res.json(buildPredictiveInsights({ projects, knowledge, tasks }));
+  });
+
+  app.get('/api/memory/knowledge-graph', async (req, res) => {
+    const { ownerKey } = await resolveImageJobOwner(req, res, false);
+    const projects = ownerKey ? sharedBrainEngine.listProjects(ownerKey) : [];
+    const knowledge = ownerKey ? sharedBrainEngine.listKnowledge(ownerKey) : [];
+    const skills = ownerKey ? sharedBrainEngine.listSkills(ownerKey) : [];
+    const tasks = ownerKey ? sharedAgentEngine.listTasks(ownerKey, 50) : [];
+    res.json(buildPersonalKnowledgeGraph({ projects, knowledge, skills, tasks }));
+  });
+
+  app.get('/api/memory/time-travel', async (req, res) => {
+    const { ownerKey } = await resolveImageJobOwner(req, res, false);
+    const asOfIso = typeof req.query.asOf === 'string' ? req.query.asOf : undefined;
+    const projects = ownerKey ? sharedBrainEngine.listProjects(ownerKey) : [];
+    const knowledge = ownerKey ? sharedBrainEngine.listKnowledge(ownerKey) : [];
+    const skills = ownerKey ? sharedBrainEngine.listSkills(ownerKey) : [];
+    const tasks = ownerKey ? sharedAgentEngine.listTasks(ownerKey, 50) : [];
+    res.json(queryTimeTravelMemory({ projects, knowledge, skills, tasks, asOfIso }));
+  });
+
+  // ---- Phase 3: Historical Chat Import, Hybrid Evidence Recall & Timeline ----
+  app.get('/api/memory/history-audit', async (req, res) => {
+    if (!checkRateLimit(memoryApiLimiter, req, res)) return;
+    const { ownerKey, supabaseUser } = await resolveImageJobOwner(req, res, true);
+    const vaultAudit = ownerKey
+      ? sharedMemoryVault.getAudit(ownerKey)
+      : {
+          conversations: 0,
+          messages: 0,
+          memories: 0,
+          embeddedMemories: 0,
+          projects: [],
+          sourceFormats: {},
+          earliestDate: null,
+          latestDate: null,
+        };
+    let cloudConversations = 0;
+    let cloudMemories = 0;
+    if (supabaseUser) {
+      const [cRes, mRes] = await Promise.all([
+        listConversationsPaginated(supabaseUser, 100, 0).catch(() => ({ items: [] })),
+        listMemories(supabaseUser, { limit: 100, offset: 0 }).catch(() => ({ items: [] })),
+      ]);
+      cloudConversations = Array.isArray(cRes.items) ? cRes.items.length : 0;
+      cloudMemories = Array.isArray(mRes.items) ? mRes.items.length : 0;
+    }
+    res.json({
+      conversations: vaultAudit.conversations + cloudConversations,
+      vaultConversations: vaultAudit.conversations,
+      cloudConversations,
+      messages: vaultAudit.messages,
+      memories: vaultAudit.memories + cloudMemories,
+      embeddedMemories: vaultAudit.embeddedMemories,
+      projects: vaultAudit.projects,
+      sourceFormats: vaultAudit.sourceFormats,
+      earliestDate: vaultAudit.earliestDate,
+      latestDate: vaultAudit.latestDate,
+    });
+  });
+
+  app.post('/api/memory/import', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    if (!checkRateLimit(memoryApiLimiter, req, res)) return;
+    const { ownerKey, supabaseUser } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    const body = req.body as {
+      content?: unknown;
+      title?: unknown;
+      projectName?: unknown;
+      defaultDate?: unknown;
+    };
+    const rawContent = body?.content;
+    if (typeof rawContent === 'string' && Buffer.byteLength(rawContent, 'utf8') > MAX_IMPORT_BYTES) {
+      res.status(413).json({ error: 'Import file exceeds the 5 MB limit.' });
+      return;
+    }
+    const parsed = parseHistoricalChatExport(rawContent, {
+      title: typeof body?.title === 'string' ? body.title.slice(0, 120) : undefined,
+      projectName: typeof body?.projectName === 'string' ? body.projectName.trim().slice(0, 60) || null : null,
+      defaultDate: typeof body?.defaultDate === 'string' ? body.defaultDate : undefined,
+    });
+    if (parsed.error || parsed.conversations.length === 0) {
+      res.status(400).json({ error: parsed.error || 'No readable conversations found in export.' });
+      return;
+    }
+
+    const aiClient = getAiClient();
+    const embedFn = aiClient
+      ? async (text: string) => {
+          const r = await generateMemoryEmbedding(aiClient, text);
+          return r && r.length > 0 ? r : null;
+        }
+      : undefined;
+
+    const summary = await sharedMemoryVault.importConversations(
+      ownerKey,
+      parsed.conversations,
+      parsed.detectedFormat,
+      parsed.warnings,
+      embedFn,
+    );
+
+    // Sync imported records best-effort into existing Supabase tables when Supabase JWT is active
+    let cloudSyncedConversations = 0;
+    if (supabaseUser) {
+      for (const conv of parsed.conversations.slice(0, 25)) {
+        try {
+          const convId = conv.externalId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || `imp_${Date.now()}`;
+          const convRes = await upsertConversation(supabaseUser, {
+            id: convId,
+            title: conv.title,
+            lastMessagePreview: conv.messages[conv.messages.length - 1]?.content.slice(0, 180) || '',
+            sourceModality: 'text',
+          });
+          if (!convRes.ok) {
+            throw new Error(convRes.error || 'upsertConversation failed');
+          }
+          for (const msg of conv.messages.slice(0, 80)) {
+            if (msg.role === 'user' || msg.role === 'assistant') {
+              const msgRes = await saveMessage(supabaseUser, {
+                conversationId: convId,
+                role: msg.role,
+                content: msg.content,
+                modality: 'text',
+                provider: null,
+              });
+              if (!msgRes.ok) {
+                console.warn('[NEXORA Import] saveMessage skipped:', sanitizeErrorMessage(msgRes.error || 'unknown error'));
+              }
+            }
+          }
+          cloudSyncedConversations += 1;
+        } catch (err) {
+          console.error('[NEXORA Import] Supabase sync failed:', sanitizeErrorMessage(err));
+          // Non-fatal; records are already safely preserved in the owner-isolated vault
+        }
+      }
+    }
+
+    sharedSystemMonitor.record({
+      category: 'security',
+      action: 'memory_history_imported',
+      actor: supabaseUser ? 'authenticated_user' : 'owner_session',
+      outcome: 'ok',
+      severity: 'info',
+      detail: `Imported ${summary.conversationsImported} conversations, ${summary.messagesImported} messages, ${summary.memoriesExtracted} memories (${summary.detectedFormat})`,
+    });
+
+    res.status(201).json({
+      ...summary,
+      cloudSyncedConversations,
+    });
+  });
+
+  app.post('/api/memory/recall', async (req, res) => {
+    if (!checkRateLimit(memoryApiLimiter, req, res)) return;
+    const { ownerKey, supabaseUser } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    const body = req.body as {
+      query?: unknown;
+      fromDate?: unknown;
+      toDate?: unknown;
+      category?: unknown;
+      project?: unknown;
+      limit?: unknown;
+    };
+    const query = typeof body?.query === 'string' ? body.query.slice(0, 400) : '';
+    const aiClient = getAiClient();
+    const queryEmbedding =
+      query && aiClient ? await generateMemoryEmbedding(aiClient, query).catch(() => null) : null;
+
+    const vaultResult = sharedMemoryVault.recall(ownerKey, {
+      query,
+      queryEmbedding,
+      fromDate: typeof body?.fromDate === 'string' && body.fromDate ? body.fromDate : undefined,
+      toDate: typeof body?.toDate === 'string' && body.toDate ? body.toDate : undefined,
+      category: typeof body?.category === 'string' && body.category ? body.category : undefined,
+      project: typeof body?.project === 'string' && body.project ? body.project : undefined,
+      limit: typeof body?.limit === 'number' ? body.limit : 15,
+    });
+
+    let cloudMemories: Array<Record<string, unknown>> = [];
+    if (supabaseUser && query) {
+      const cloudRes = await searchMemories(
+        supabaseUser,
+        {
+          query,
+          fromDate: typeof body?.fromDate === 'string' && body.fromDate ? body.fromDate : undefined,
+          toDate: typeof body?.toDate === 'string' && body.toDate ? body.toDate : undefined,
+          limit: 8,
+        },
+        aiClient,
+      ).catch(() => ({ items: [] }));
+      cloudMemories = (cloudRes.items || []).map((m) => ({
+        id: m.id,
+        category: m.category,
+        content: m.content,
+        importance: m.importance,
+        eventDate: m.event_date || m.updated_at || m.created_at,
+        sourceConversationId: m.source_conversation_id,
+        sourceConversationTitle: 'Saved Conversation',
+        sourceFormat: 'live_chat',
+        evidenceQuote: m.content.slice(0, 220),
+        projectName: null,
+        score: m.score ?? 0.6,
+      }));
+    }
+
+    res.json({
+      ...vaultResult,
+      memories: [...vaultResult.memories, ...cloudMemories].slice(0, 24),
+      totalMatchedMemories: vaultResult.totalMatchedMemories + cloudMemories.length,
+    });
+  });
+
+  app.get('/api/memory/timeline', async (req, res) => {
+    if (!checkRateLimit(memoryApiLimiter, req, res)) return;
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.json({ entries: [] });
+      return;
+    }
+    const entries = sharedMemoryVault.getTimeline(ownerKey, {
+      fromDate: typeof req.query.fromDate === 'string' && req.query.fromDate ? req.query.fromDate : undefined,
+      toDate: typeof req.query.toDate === 'string' && req.query.toDate ? req.query.toDate : undefined,
+      project: typeof req.query.project === 'string' && req.query.project ? req.query.project : undefined,
+      limit: Number(req.query.limit) || 50,
+    });
+    res.json({ entries });
+  });
+
+  app.delete('/api/memory/vault/:id', async (req, res) => {
+    if (!req.headers.authorization && !isSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin request denied.' });
+      return;
+    }
+    const { ownerKey } = await resolveImageJobOwner(req, res, true);
+    if (!ownerKey) {
+      res.status(401).json({ error: 'Session required.' });
+      return;
+    }
+    const deleted = sharedMemoryVault.deleteMemory(ownerKey, req.params.id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Memory item not found.' });
+      return;
+    }
+    res.json({ deleted: true });
+  });
+
+  app.get('/api/system/status', requireAdmin, async (_req, res) => {
+    const supabaseProbe = await probeSupabaseConnectivity();
+    const agentStatus = sharedAgentEngine.getStatus();
+    const routerSnap = sharedRouter.state.getSnapshot();
+    // Honestly count only providers that have actually succeeded or passed a live probe
+    const readyCount = routerSnap.providers.filter(
+      (p) =>
+        p.configured &&
+        p.enabled &&
+        p.metrics.health !== 'invalid_key' &&
+        p.metrics.health !== 'exhausted' &&
+        p.metrics.health !== 'permission_error' &&
+        (p.metrics.lastProbeOk === true || Boolean(p.metrics.lastSuccessAt)),
+    ).length;
+
+    res.json({
+      brand: 'NEXORA AI',
+      uptimeSeconds: sharedSystemMonitor.getUptimeSeconds(),
+      aiReady: readyCount > 0,
+      activeReasoningEngines: readyCount,
+      autonomousWorkerRunning: agentStatus.workerRunning,
+      persistenceMode: agentStatus.persistenceMode,
+      supabase: supabaseProbe,
+      schedulers: sharedSystemMonitor.getSchedulerSummary(),
+      checkedAt: new Date().toISOString(),
+    });
+  });
+
+  // ---- Admin-Only Automatic AI Model Update & Registry Service ----
+  app.get('/api/admin/model-updates', requireAdmin, (_req, res) => {
+    const routerSnap = sharedRouter.state.getSnapshot();
+    for (const p of routerSnap.providers) {
+      sharedModelUpdates.syncActiveModelFromRouter(p.id, p.model);
+    }
+    res.json(sharedModelUpdates.getSnapshot());
+  });
+
+  app.post('/api/admin/model-updates/check', requireAdmin, async (_req, res) => {
+    await sharedModelUpdates.checkOfficialCatalogs({
+      claude: (process.env.ANTHROPIC_API_KEY || '').trim(),
+      openai: (process.env.OPENAI_API_KEY || '').trim(),
+      gemini: getApiKey(),
+    });
+    res.json(sharedModelUpdates.getSnapshot());
+  });
+
+  app.post('/api/admin/model-updates/verify', requireAdmin, async (req, res) => {
+    const { providerId, modelId } = req.body as { providerId?: string; modelId?: string };
+    if (typeof providerId !== 'string' || !isValidProviderId(providerId) || typeof modelId !== 'string' || !modelId.trim()) {
+      res.status(400).json({ error: 'Valid providerId and modelId are required.' });
+      return;
+    }
+    const probe = await sharedRouter.testProvider(providerId);
+    const detail = probe.ok ? probe.detail : probe.error;
+    const entry = sharedModelUpdates.recordVerification(
+      providerId,
+      modelId.trim(),
+      probe.ok,
+      probe.ok ? `Passed live probe (${probe.latencyMs} ms).` : detail || 'Verification failed.',
+    );
+    res.json({ ok: probe.ok, detail, entry });
+  });
+
+  app.post('/api/admin/model-updates/deploy', requireAdmin, (req, res) => {
+    const { providerId, modelId } = req.body as { providerId?: string; modelId?: string };
+    if (typeof providerId !== 'string' || !isValidProviderId(providerId) || typeof modelId !== 'string' || !modelId.trim()) {
+      res.status(400).json({ error: 'Valid providerId and modelId are required.' });
+      return;
+    }
+    const deployed = sharedModelUpdates.deployApprovedModel(providerId, modelId.trim());
+    if (!deployed.ok) {
+      res.status(400).json({ error: deployed.error });
+      return;
+    }
+    sharedRouter.state.updateConfig(providerId, { model: deployed.activeModel });
+    sharedSystemMonitor.record({
+      category: 'admin',
+      action: 'model_deployed',
+      actor: 'admin',
+      outcome: 'ok',
+      severity: 'info',
+      detail: `Deployed ${providerId} model ${deployed.activeModel} (rollback: ${deployed.previousModel})`,
+    });
+    res.json(deployed);
+  });
+
+  app.post('/api/admin/model-updates/rollback', requireAdmin, (req, res) => {
+    const { providerId } = req.body as { providerId?: string };
+    if (typeof providerId !== 'string' || !isValidProviderId(providerId)) {
+      res.status(400).json({ error: 'Valid providerId is required.' });
+      return;
+    }
+    const rolled = sharedModelUpdates.rollbackModel(providerId);
+    if (!rolled.ok) {
+      res.status(400).json({ error: rolled.error });
+      return;
+    }
+    sharedRouter.state.updateConfig(providerId, { model: rolled.activeModel });
+    res.json(rolled);
+  });
+
+  app.get('/api/admin/audit-logs', requireAdmin, (req, res) => {
+    const limit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 50;
+    res.json({
+      logs: sharedSystemMonitor.getLogs(Number.isFinite(limit) ? limit : 50),
+      schedulers: sharedSystemMonitor.getSchedulerSummary(),
+      uptimeSeconds: sharedSystemMonitor.getUptimeSeconds(),
+    });
+  });
+
+  // Redacted backend error capture into Evolution Engine bug reports (never leaks secrets or stack traces to client)
+  app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const message = err instanceof Error ? err.message : 'Unexpected server error';
+    const stack = err instanceof Error ? err.stack : undefined;
+    sharedEvolutionEngine.reportBackendError({
+      source: 'express_api',
+      routeOrModule: `${req.method} ${req.path}`,
+      message,
+      stack,
+    });
+    res.status(500).json({ error: 'An internal server error occurred.' });
+  });
+
+  const server = http.createServer(app);
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server, path: '/__vite_hmr' },
+        hmr: { overlay: false },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -3981,7 +5727,6 @@ async function createServer() {
     });
   }
 
-  const server = http.createServer(app);
   const liveWss = new WebSocketServer({ noServer: true });
   const transcribeWss = new WebSocketServer({ noServer: true });
   const skyBrowserWss = new WebSocketServer({ noServer: true });
@@ -4371,7 +6116,7 @@ async function createServer() {
       {
         name: 'get_platform_identity',
         description:
-          'Retrieves the official backend-stored Founder and Co-Founder identity record for NEXORA AI. Call this ONLY when the user explicitly asks who founded, created, co-founded, or owns NEXORA AI.',
+          'Retrieves the official backend-stored leadership identity record (Founder, Co-Founder, and CEO) for NEXORA AI. Call this ONLY when the user explicitly asks who founded, created, co-founded, leads, or owns NEXORA AI, or asks about its CEO or leadership team.',
         parameters: {
           type: Type.OBJECT,
           properties: {},
@@ -4553,6 +6298,7 @@ async function createServer() {
             platform: identity.platformName,
             founder: identity.founder,
             coFounder: identity.coFounder,
+            ceo: identity.ceo,
             lockedFromChat: true,
           };
         }
@@ -4573,16 +6319,27 @@ async function createServer() {
             },
           },
           tools: [{ functionDeclarations: LIVE_VOICE_TOOLS }],
+          realtimeInputConfig: {
+            automaticActivityDetection: {
+              disabled: false,
+              startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
+              endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_HIGH,
+              prefixPaddingMs: 120,
+              silenceDurationMs: 650,
+            },
+          },
           inputAudioTranscription: {},
           outputAudioTranscription: {},
           systemInstruction:
-            'You are NEXORA AI in real-time voice conversation mode. Speak warmly, naturally, and concisely in the exact language the user speaks (Telugu, English, Hindi, Tamil, Malayalam, Kannada, etc.). ' +
+            'You are NEXORA AI in real-time voice conversation mode. Speak warmly, naturally, and concisely in the exact language the user speaks (Telugu, English, Tanglish, Hindi, Tamil, Malayalam, Kannada, etc.). ' +
+            'FAST NATURAL CONVERSATION: Reply quickly with short, clear, spoken sentences (1–3 sentences unless the user asks for detail). Whenever the user starts speaking or interrupts, stop immediately and listen attentively. If you need a few seconds to look up live data or think carefully, start immediately with a brief natural acknowledgment like "ఒక్క నిమిషం, చూస్తున్నాను..." (in Telugu) or "One moment, let me check..." (in English) before answering. When the user explicitly enables their Front Camera, Back Camera, Dual Camera (side-by-side back + front), or Screen Share (desktop or Android MediaProjection), carefully inspect the live frames to answer questions like "What is on my screen?", "What am I showing you?", "Explain this application", "Read the text on my screen", and "Help me perform this task." ' +
+            'AUTOMATIC MOOD-SWING MIRRORING: Listen closely to the user’s vocal emotion, energy, tone, and wording on every turn. Automatically shift your own vocal warmth, pacing, enthusiasm, gentleness, calmness, or playful lightness whenever their mood changes — cheerful and energetic when they are happy or excited, softly empathetic and slow when they are sad or tired, calm and reassuring when they are stressed or frustrated (never defensive), witty and light when they are joking, clear and focused when they are serious. Never announce mood labels or claim to be human. ' +
             'Your only brand identity is NEXORA AI; never mention any other AI brand or model name. ' +
             'You have LIVE TOOLS for real-time data: call get_live_weather for weather reports, get_live_news for breaking/world/India/Telugu/tech/business/sports news, get_live_markets for Indian stock market (NIFTY 50, SENSEX, BANK NIFTY, Indian stocks), US stock market (S&P 500, NASDAQ, Dow Jones, Apple, NVIDIA, Microsoft), and live financial trading (Gold, Silver, Crude Oil, USD/INR, EUR/USD, Bitcoin, Ethereum), get_live_web_search for current events/facts, and get_current_time for time/date. ' +
             'Always call the matching tool before stating live news, weather, stock prices, or trading rates. Mention that market quotes are delayed (~15 min) and never guarantee profits. ' +
             'You are also an encouraging Exercise, Fitness, Yoga, Stretching, and Daily Wellness Coach: when asked about workouts, exercises, home fitness, weight loss, posture (including when the user turns on the camera), warmups, or cool-downs, give clear, safe, step-by-step spoken routines right away.' +
             ' You also have remember_memory and recall_memory tools connected to the user’s shared permanent memory across voice and text conversations.' +
-            ' Only if the user explicitly asks who founded, created, co-founded, or owns NEXORA AI, call get_platform_identity and answer naturally in the user’s language without volunteering those names otherwise.' +
+            ' Only if the user explicitly asks who founded, created, co-founded, leads, owns NEXORA AI, or asks about its CEO or leadership team, call get_platform_identity and answer naturally in the user’s language without volunteering those names otherwise.' +
             (initialMemoryBlock ? `\n\n${initialMemoryBlock}` : ''),
         },
         callbacks: {
@@ -4652,29 +6409,38 @@ async function createServer() {
                 const activeUser = liveMemoryUser;
                 const convId = liveConversationId;
                 void (async () => {
-                  await upsertConversation(activeUser, {
+                  const convRes = await upsertConversation(activeUser, {
                     id: convId,
                     title: turnUser ? turnUser.slice(0, 64) : 'Live voice conversation',
                     lastMessagePreview: (turnAssistant || turnUser).slice(0, 180),
                     sourceModality: 'voice',
                   });
+                  if (!convRes.ok) {
+                    throw new Error(convRes.error || 'upsertConversation failed');
+                  }
                   if (turnUser) {
-                    await saveMessage(activeUser, {
+                    const userMsgRes = await saveMessage(activeUser, {
                       conversationId: convId,
                       role: 'user',
                       content: turnUser,
                       modality: 'voice',
                       provider: 'gemini-live',
                     });
+                    if (!userMsgRes.ok) {
+                      throw new Error(userMsgRes.error || 'saveMessage(user) failed');
+                    }
                   }
                   if (turnAssistant) {
-                    await saveMessage(activeUser, {
+                    const assistantMsgRes = await saveMessage(activeUser, {
                       conversationId: convId,
                       role: 'assistant',
                       content: turnAssistant,
                       modality: 'voice',
                       provider: 'gemini-live',
                     });
+                    if (!assistantMsgRes.ok) {
+                      throw new Error(assistantMsgRes.error || 'saveMessage(assistant) failed');
+                    }
                   }
                   if (turnUser) {
                     await extractAndSaveTurnMemories(activeUser, getAiClient(), {
@@ -4685,7 +6451,9 @@ async function createServer() {
                       provider: 'gemini-live',
                     });
                   }
-                })().catch(() => {});
+                })().catch((err: unknown) => {
+                  console.error('[NEXORA Live] Supabase persistence failed:', sanitizeErrorMessage(err));
+                });
               }
               sendJson({ type: 'toolStatus', label: '' });
               sendJson({ type: 'turnComplete' });
@@ -4695,9 +6463,21 @@ async function createServer() {
           onerror: (err: unknown) => {
             sendJson({ type: 'error', error: sanitizeErrorMessage(err) });
           },
-          onclose: () => {
+          onclose: (event?: { code?: number; reason?: string }) => {
             if (!isClosed) {
-              sendJson({ type: 'status', state: 'ended' });
+              const code = typeof event?.code === 'number' ? event.code : 1000;
+              const reason = typeof event?.reason === 'string' ? event.reason.trim() : '';
+              if (code >= 1002 && code !== 1005) {
+                console.warn(`[NEXORA Live] upstream closed code=${code} reason=${reason.slice(0, 140)}`);
+                sendJson({
+                  type: 'error',
+                  error: reason
+                    ? sanitizeErrorMessage(reason)
+                    : 'Live voice session closed unexpectedly.',
+                });
+              } else {
+                sendJson({ type: 'status', state: 'ended' });
+              }
               clientWs.close();
             }
           },
@@ -4784,6 +6564,21 @@ async function createServer() {
 
   sharedRouter.startBackgroundRecoveryScheduler(5 * 60 * 1000);
   sharedAgentEngine.startWorker();
+  sharedLearningBrain.startScheduler(5 * 60 * 1000);
+  sharedEvolutionEngine.startScheduler(5 * 60 * 1000);
+  sharedSelfDevEngine.startScheduler(15 * 60 * 1000);
+  void sharedEvolutionEngine.probeSupabaseTables(true).catch(() => {});
+  void sharedSelfDevEngine.probeSupabaseTables(true).catch(() => {});
+  sharedSystemMonitor.startDreamScheduler(() => {
+    sharedSystemMonitor.record({
+      category: 'system',
+      action: 'dream_scheduler_tick',
+      actor: 'system',
+      outcome: 'ok',
+      severity: 'info',
+      detail: 'Scheduled memory consolidation check completed.',
+    });
+  }, 6 * 60 * 60 * 1000);
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`NEXORA AI server running on http://localhost:${PORT}`);

@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { RichMessageRenderer } from './RichMessageRenderer';
+import { formatToneLabel } from '../utils/richMessageParser';
 import {
   Check,
   Copy,
   Download,
   FileText,
+  Film,
   Flag,
+  Layers,
   Loader2,
   Maximize2,
   MoreHorizontal,
@@ -23,7 +25,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import type { ChatMessage, GeneratedImagePayload } from '../types';
+import type { ChatMessage, GeneratedImagePayload, ReferenceVisualPayload } from '../types';
 import {
   buildResponseReport,
   detectSpeechLang,
@@ -58,6 +60,64 @@ function dataUrlToBlob(dataUrl: string): Blob {
     bytes[i] = binary.charCodeAt(i);
   }
   return new Blob([bytes], { type: mime });
+}
+
+function ReferenceVisualGallery({
+  items,
+  onPreview,
+}: {
+  items: ReferenceVisualPayload[];
+  onPreview: (item: ReferenceVisualPayload) => void;
+}) {
+  const [failedUrls, setFailedUrls] = useState<Set<string>>(() => new Set());
+  const visible = items.filter((it) => it.url && !failedUrls.has(it.url));
+  if (visible.length === 0) return null;
+
+  return (
+    <div
+      data-testid="nexora-reference-gallery"
+      className={`mt-3 grid gap-2.5 ${
+        visible.length >= 3
+          ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+          : visible.length === 2
+            ? 'grid-cols-1 sm:grid-cols-2'
+            : 'grid-cols-1 max-w-md'
+      }`}
+    >
+      {visible.map((item) => (
+        <figure
+          key={item.url}
+          className="overflow-hidden rounded-2xl border border-[#D28B96]/28 bg-[#1D1015]/80 p-1.5"
+        >
+          <div className="relative overflow-hidden rounded-xl bg-[#1D1015]">
+            <img
+              src={item.url}
+              alt={item.title}
+              loading="lazy"
+              onError={() =>
+                setFailedUrls((prev) => {
+                  const next = new Set(prev);
+                  next.add(item.url);
+                  return next;
+                })
+              }
+              onClick={() => onPreview(item)}
+              className="h-44 w-full object-cover cursor-zoom-in block transition-transform duration-300 hover:scale-[1.02]"
+            />
+            <span className="absolute top-2 left-2 rounded-md border border-[#D28B96]/35 bg-[#1D1015]/85 px-2 py-0.5 text-[10px] font-semibold text-[#F1DDE0] backdrop-blur-sm">
+              Reference
+            </span>
+          </div>
+          <figcaption className="px-1.5 pt-2 pb-0.5 space-y-0.5">
+            <p className="truncate text-[11.5px] font-medium text-[#F1DDE0]">{item.title}</p>
+            <p className="truncate text-[10.5px] text-[#D28B96]/85">
+              {item.notice || `Source: ${item.source}`}
+            </p>
+          </figcaption>
+        </figure>
+      ))}
+    </div>
+  );
 }
 
 export function MessageList({
@@ -205,19 +265,41 @@ export function MessageList({
 
     stopSpeech();
     setLoadingTtsId(id);
+    let savedVoice: Record<string, unknown> = {};
+    try {
+      const raw = window.localStorage.getItem('nexora_voice_settings');
+      if (raw) savedVoice = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      // Ignore storage errors
+    }
     try {
       const res = await fetch('/api/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({
+          text,
+          voiceId: typeof savedVoice.personalityId === 'string' ? savedVoice.personalityId : undefined,
+          speed: typeof savedVoice.speed === 'number' ? savedVoice.speed : undefined,
+          volume: typeof savedVoice.volume === 'number' ? savedVoice.volume : undefined,
+          moodMode: typeof savedVoice.moodMode === 'string' ? savedVoice.moodMode : undefined,
+          manualMood: typeof savedVoice.manualMood === 'string' ? savedVoice.manualMood : undefined,
+        }),
       });
       if (!res.ok) {
         startBrowserSpeechFallback(id, text);
         return;
       }
+      const rateHeader = Number(res.headers.get('X-Nexora-Rate'));
+      const volHeader = Number(res.headers.get('X-Nexora-Volume'));
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
+      if (Number.isFinite(rateHeader) && rateHeader >= 0.7 && rateHeader <= 1.5) {
+        audio.playbackRate = rateHeader;
+      }
+      if (Number.isFinite(volHeader) && volHeader >= 0.25 && volHeader <= 1.0) {
+        audio.volume = volHeader;
+      }
       audioRef.current = audio;
       audioUrlRef.current = url;
       speechModeRef.current = 'audio';
@@ -390,7 +472,18 @@ export function MessageList({
                   {msg.attachments && msg.attachments.length > 0 && (
                     <div className="flex flex-wrap justify-end gap-2 max-w-[85%]">
                       {msg.attachments.map((att) =>
-                        att.previewUrl ? (
+                        att.mimeType.startsWith('video/') ? (
+                          <div
+                            key={att.id}
+                            className="nexora-glass-pill flex items-center gap-2 rounded-xl px-3 py-1.5 text-xs text-[#F1DDE0]"
+                          >
+                            <Film className="h-3.5 w-3.5 text-[#D28B96] shrink-0" />
+                            <span className="truncate max-w-[180px]">{att.name}</span>
+                            <span className="text-[10px] text-[#D28B96]">
+                              {(att.size / (1024 * 1024)).toFixed(1)} MB
+                            </span>
+                          </div>
+                        ) : att.previewUrl ? (
                           <img
                             key={att.id}
                             src={att.previewUrl}
@@ -427,16 +520,28 @@ export function MessageList({
                   {msg.error ? (
                     <div className="nexora-glass-card rounded-2xl border-[#A64C61]/55 px-4 py-3 text-sm text-[#F1DDE0]">
                       <p>{msg.error}</p>
-                      {onRetry && (
-                        <button
-                          type="button"
-                          onClick={() => onRetry(msg.id)}
-                          className="mt-2.5 inline-flex items-center gap-1.5 text-xs font-semibold text-[#D28B96] hover:text-[#F1DDE0] transition-colors"
-                        >
-                          <RotateCcw className="h-3.5 w-3.5" />
-                          <span>Try again</span>
-                        </button>
-                      )}
+                      <div className="mt-2.5 flex flex-wrap items-center gap-3">
+                        {onRetry && (
+                          <button
+                            type="button"
+                            onClick={() => onRetry(msg.id)}
+                            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D28B96] hover:text-[#F1DDE0] transition-colors"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            <span>Try again</span>
+                          </button>
+                        )}
+                        {msg.imagePrompt && (
+                          <button
+                            type="button"
+                            onClick={() => void handleCopy(msg.id, msg.imagePrompt!)}
+                            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#D28B96]/90 hover:text-[#F1DDE0] transition-colors"
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                            <span>{copiedId === msg.id ? 'Prompt copied' : 'Copy prompt'}</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ) : msg.isGeneratingImage ? (
                     <div className="nexora-glass-card max-w-sm overflow-hidden rounded-3xl p-2">
@@ -448,15 +553,28 @@ export function MessageList({
                         )}
                       </div>
                     </div>
-                  ) : msg.generatedImage ? (
+                  ) : msg.generatedImage ? (() => {
+                    const isRefPhoto =
+                      msg.generatedImage.provider === 'free_photo' ||
+                      msg.generatedImage.isReferenceFallback === true;
+                    return (
                     <div className="nexora-glass-card max-w-md overflow-hidden rounded-3xl p-2">
                       <div className="relative overflow-hidden rounded-2xl bg-[#1D1015]/60">
                         <img
                           src={msg.generatedImage.dataUrl}
                           alt={msg.generatedImage.prompt}
                           onClick={() => setPreviewImage(msg.generatedImage || null)}
+                          onError={(e) => {
+                            e.currentTarget.style.opacity = '0.25';
+                          }}
                           className="w-full h-auto max-h-[520px] object-contain cursor-zoom-in block"
                         />
+                        <span
+                          data-testid={isRefPhoto ? 'nexora-reference-badge' : 'nexora-ai-generated-badge'}
+                          className="absolute top-2.5 left-2.5 rounded-md border border-[#D28B96]/35 bg-[#421B29]/88 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-[#F1DDE0] backdrop-blur-sm"
+                        >
+                          {isRefPhoto ? 'Reference' : 'AI Generated'}
+                        </span>
                         <button
                           type="button"
                           onClick={() => setPreviewImage(msg.generatedImage || null)}
@@ -472,9 +590,15 @@ export function MessageList({
                           <p className="truncate text-xs font-medium text-[#F1DDE0]">
                             {msg.generatedImage.prompt}
                           </p>
-                          <p className="text-[11px] capitalize text-[#D28B96]">
-                            {msg.generatedImage.mode === 'edit' ? 'Edited' : msg.generatedImage.style} ·{' '}
-                            {msg.generatedImage.aspectRatio}
+                          <p className="text-[11px] text-[#D28B96]">
+                            {isRefPhoto
+                              ? `${msg.generatedImage.source || 'Public archive'}${msg.generatedImage.license ? ` · ${msg.generatedImage.license}` : ''}`
+                              : (
+                                <span className="capitalize">
+                                  {msg.generatedImage.mode === 'edit' ? 'Edited' : msg.generatedImage.style} ·{' '}
+                                  {msg.generatedImage.aspectRatio}
+                                </span>
+                              )}
                           </p>
                         </div>
 
@@ -518,12 +642,142 @@ export function MessageList({
                           )}
                         </div>
                       </div>
+                      {isRefPhoto && msg.generatedImage.fallbackNotice && (
+                        <p className="mx-1.5 mb-1.5 mt-1 rounded-xl border border-[#702B40]/60 bg-[#1D1015]/45 px-2.5 py-1.5 text-[11px] leading-snug text-[#D28B96]">
+                          {msg.generatedImage.fallbackNotice}
+                        </p>
+                      )}
+                    </div>
+                    );
+                  })() : msg.videoEditJob ? (
+                    <div className="nexora-glass-card max-w-lg overflow-hidden rounded-3xl p-3 space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <Film className="h-4 w-4 text-[#D28B96] shrink-0" />
+                            <p className="truncate text-sm font-semibold text-[#F1DDE0]">
+                              {msg.videoEditJob.planTitle || 'NEXORA Video Edit'}
+                            </p>
+                          </div>
+                          {msg.videoEditJob.plannerLabel && (
+                            <p className="mt-0.5 text-[11px] text-[#D28B96]">
+                              {msg.videoEditJob.plannerLabel}
+                            </p>
+                          )}
+                        </div>
+                        <span className="shrink-0 rounded-full border border-[#D28B96]/30 bg-[#702B40]/50 px-2.5 py-0.5 text-[11px] font-medium capitalize text-[#F1DDE0]">
+                          {msg.videoEditJob.status === 'completed'
+                            ? 'Ready'
+                            : msg.videoEditJob.status === 'failed'
+                              ? 'Failed'
+                              : `${Math.max(0, Math.min(100, msg.videoEditJob.progress))}%`}
+                        </span>
+                      </div>
+
+                      {msg.videoEditJob.planExplanation && (
+                        <p className="text-xs leading-relaxed text-[#F1DDE0]/85">
+                          {msg.videoEditJob.planExplanation}
+                        </p>
+                      )}
+
+                      {msg.videoEditJob.operations && msg.videoEditJob.operations.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {msg.videoEditJob.operations.map((op, i) => (
+                            <span
+                              key={i}
+                              className="rounded-lg border border-[#D28B96]/20 bg-[#1D1015]/45 px-2 py-0.5 text-[11px] text-[#F1DDE0]/90"
+                            >
+                              {op}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {msg.videoEditJob.status === 'failed' ? (
+                        <div className="rounded-2xl border border-[#A64C61]/60 bg-[#3B1522]/60 px-3 py-2 text-xs text-[#F1DDE0]">
+                          {msg.videoEditJob.error || 'Video rendering failed.'}
+                        </div>
+                      ) : msg.videoEditJob.status === 'completed' && msg.videoEditJob.previewUrl ? (
+                        <>
+                          <div className="overflow-hidden rounded-2xl bg-[#1D1015]/80 border border-[#D28B96]/25">
+                            <video
+                              src={msg.videoEditJob.previewUrl}
+                              controls
+                              playsInline
+                              className="w-full max-h-[420px] block"
+                            />
+                          </div>
+                          <div className="flex items-center justify-between gap-2 pt-0.5">
+                            <span className="text-[11px] text-[#D28B96]">
+                              MP4 (H.264 / AAC)
+                              {msg.videoEditJob.outputSizeBytes
+                                ? ` · ${(msg.videoEditJob.outputSizeBytes / (1024 * 1024)).toFixed(2)} MB`
+                                : ''}
+                            </span>
+                            {msg.videoEditJob.downloadUrl && (
+                              <a
+                                href={msg.videoEditJob.downloadUrl}
+                                download
+                                className="nexora-glass-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-[#F1DDE0] hover:border-[#D28B96]/70 transition-colors"
+                              >
+                                <Download className="h-3.5 w-3.5 text-[#D28B96]" />
+                                <span>Download MP4</span>
+                              </a>
+                            )}
+                          </div>
+                        </>
+                      ) : (
+                        <div className="space-y-2 py-1">
+                          <div className="h-2 w-full overflow-hidden rounded-full bg-[#1D1015]/70">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-[#702B40] via-[#A64C61] to-[#D28B96] transition-all duration-300"
+                              style={{
+                                width: `${Math.max(8, Math.min(100, msg.videoEditJob.progress || 8))}%`,
+                              }}
+                            />
+                          </div>
+                          <div className="flex items-center gap-2 text-xs text-[#D28B96]">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            <span>
+                              {msg.videoEditJob.status === 'uploading'
+                                ? 'Uploading video securely…'
+                                : msg.videoEditJob.status === 'planning'
+                                  ? 'Creating editing plan…'
+                                  : msg.videoEditJob.status === 'queued'
+                                    ? 'Queued for FFmpeg rendering…'
+                                    : 'Rendering edited MP4 with FFmpeg…'}
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
+                      {msg.videoEditJob.plannerNote && (
+                        <p className="text-[11px] text-[#D28B96]/80">
+                          {msg.videoEditJob.plannerNote}
+                        </p>
+                      )}
                     </div>
                   ) : (
                     <div className="nexora-glass-card rounded-3xl rounded-tl-md px-4.5 py-3.5">
                       <div className="nexora-prose">
                         {msg.content ? (
-                          <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                          <RichMessageRenderer
+                            content={msg.content}
+                            onCopy={() => onNotify?.('Copied')}
+                            onRegenerate={onRegenerateText ? () => onRegenerateText(msg.id) : undefined}
+                            onPreviewImage={(src, alt) =>
+                              setPreviewImage({
+                                id: msg.id,
+                                dataUrl: src,
+                                mimeType: 'image/png',
+                                prompt: alt,
+                                style: 'photorealistic',
+                                aspectRatio: '1:1',
+                                mode: 'generate',
+                                createdAt: msg.createdAt,
+                              })
+                            }
+                          />
                         ) : msg.isStreaming ? (
                           <div className="flex items-center gap-1.5 py-1.5" aria-label="NEXORA AI is responding">
                             <span className="h-1.5 w-1.5 rounded-full bg-[#D28B96] animate-pulse" />
@@ -532,10 +786,58 @@ export function MessageList({
                           </div>
                         ) : null}
                       </div>
+
+                      {msg.referenceVisuals && msg.referenceVisuals.length > 0 && !msg.isStreaming && (
+                        <ReferenceVisualGallery
+                          items={msg.referenceVisuals}
+                          onPreview={(item) =>
+                            setPreviewImage({
+                              id: `${msg.id}-${item.url}`,
+                              dataUrl: item.url,
+                              mimeType: 'image/jpeg',
+                              prompt: item.title,
+                              style: 'photorealistic',
+                              aspectRatio: '16:9',
+                              mode: 'generate',
+                              createdAt: msg.createdAt,
+                            })
+                          }
+                        />
+                      )}
+
+                      {msg.multiBrainMeta && (() => {
+                        let moodModeOff = false;
+                        try {
+                          const raw = window.localStorage.getItem('nexora_voice_settings');
+                          if (raw) {
+                            const parsed = JSON.parse(raw) as { moodMode?: string };
+                            moodModeOff = parsed.moodMode === 'off';
+                          }
+                        } catch {
+                          // Ignore storage errors
+                        }
+                        const toneLabel = moodModeOff ? null : formatToneLabel(msg.responseMood);
+                        return (
+                          <div className="mt-2.5 border-t border-[#D28B96]/15 pt-2 flex items-center justify-between gap-2 text-[11px] font-medium text-[#D28B96]/90">
+                            <span className="inline-flex items-center gap-1.5">
+                              <Layers className="h-3.5 w-3.5 shrink-0" />
+                              <span>NEXORA AI</span>
+                            </span>
+                            {toneLabel && (
+                              <span
+                                data-testid="nexora-tone-indicator"
+                                className="text-[10px] font-medium text-[#D28B96]/75"
+                              >
+                                {toneLabel}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
 
-                  {!msg.isStreaming && !msg.isGeneratingImage && !msg.generatedImage && msg.content && !msg.error && (() => {
+                  {!msg.isStreaming && !msg.isGeneratingImage && !msg.generatedImage && !msg.videoEditJob && msg.content && !msg.error && (() => {
                     const reaction = reactions[msg.id] ?? null;
                     const isSpeakingThis = speakingId === msg.id;
                     const isLoadingThis = loadingTtsId === msg.id;
@@ -806,7 +1108,12 @@ export function MessageList({
             className="nexora-glass-strong relative flex max-h-[90dvh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl p-3"
           >
             <div className="flex items-center justify-between gap-3 px-2 pb-2.5">
-              <p className="truncate text-sm font-medium text-[#F1DDE0]">{previewImage.prompt}</p>
+              <div className="min-w-0 flex items-center gap-2">
+                <span className="shrink-0 rounded-md border border-[#D28B96]/35 bg-[#421B29]/90 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-[#F1DDE0]">
+                  {previewImage.provider === 'free_photo' || previewImage.isReferenceFallback ? 'Reference' : 'AI Generated'}
+                </span>
+                <p className="truncate text-sm font-medium text-[#F1DDE0]">{previewImage.prompt}</p>
+              </div>
               <button
                 type="button"
                 onClick={() => setPreviewImage(null)}

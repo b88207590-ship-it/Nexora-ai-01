@@ -19,16 +19,9 @@ export interface MemoryItem {
 }
 
 export interface MemoryStatusResponse {
-  configured: boolean;
-  supabaseUrl: string;
-  hasPublishableKey: boolean;
-  hasServiceRoleKey: boolean;
-  embeddingsConfigured: boolean;
-  embeddingModel: string;
-  embeddingDimensions: number;
-  mode: 'supabase_pgvector' | 'supabase_fts_only' | 'not_configured';
-  tables: string[];
-  message: string;
+  ready?: boolean;
+  configured?: boolean;
+  mode?: 'supabase_pgvector' | 'supabase_fts_only' | 'not_configured';
 }
 
 export interface MemoryConversationSummary {
@@ -250,6 +243,33 @@ export async function listMemoryConversationMessages(
     throw new Error(err.error || 'Could not load conversation messages.');
   }
   return (await res.json()) as { items: PaginatedMessageRow[]; limit: number; offset: number };
+}
+
+export async function saveMemoryConversationMessage(
+  accessToken: string,
+  conversationId: string,
+  payload: {
+    id?: string;
+    role: 'user' | 'assistant' | 'system';
+    content: string;
+    title?: string;
+    lastMessagePreview?: string;
+    modality?: 'text' | 'voice';
+  },
+): Promise<{ ok: boolean; id: string | null }> {
+  const res = await fetch(
+    `/api/memory/conversations/${encodeURIComponent(conversationId)}/messages`,
+    {
+      method: 'POST',
+      headers: authHeaders(accessToken),
+      body: JSON.stringify(payload),
+    },
+  );
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || 'Could not save conversation message.');
+  }
+  return (await res.json()) as { ok: boolean; id: string | null };
 }
 
 export async function createConversationSummary(

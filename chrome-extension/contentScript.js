@@ -207,6 +207,17 @@
       return { ok: true, message: 'Filled input field.' };
     }
 
+    if (step.type === 'read_page') {
+      const target = document.querySelector('main, article, [role="main"]') || document.body;
+      const rawText = target ? (target.innerText || '') : '';
+      const cleaned = rawText.replace(/\s+/g, ' ').trim().slice(0, 8000);
+      return {
+        ok: true,
+        message: `Read ${cleaned.length} characters from "${document.title || location.hostname}".`,
+        pageText: cleaned,
+      };
+    }
+
     return { ok: false, message: `Unsupported DOM action: ${step.type}` };
   }
 

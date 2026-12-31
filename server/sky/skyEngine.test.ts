@@ -180,3 +180,70 @@ test('NexoraSkyEngine never fakes execution without a companion and supports app
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('NexoraSkyEngine tracks action_ack, deduplicates replayed action_result, and returns to listening', () => {
+  const dir = createTempDir();
+  try {
+    const engine = new NexoraSkyEngine({ baseDir: dir });
+    const owner = 'user:test-ack';
+    engine.updateSettings(owner, { enabled: true });
+    const { device } = engine.pairDevice(owner, { deviceName: 'Chrome Test', platform: 'chrome_extension' });
+
+    const handlers = new Map<string, (raw?: unknown) => void>();
+    const fakeWs = {
+      readyState: 1,
+      send: () => {},
+      close: () => {},
+      on: (event: string, fn: (raw?: unknown) => void) => {
+        handlers.set(event, fn);
+      },
+    };
+    engine.attachCompanionSocket(owner, { ...device, tokenHash: 'h', ownerKey: owner } as never, fakeWs as never);
+    engine.startSession(owner);
+
+    const task = engine.recordPlannedTask(owner, {
+      commandText: 'Open YouTube',
+      sourceModality: 'voice',
+      detectedLanguage: 'en',
+      summary: 'Open YouTube',
+      steps: [
+        {
+          id: 'step_yt',
+          type: 'navigate_url',
+          label: 'Navigate to YouTube',
+          url: 'https://www.youtube.com',
+          sensitive: false,
+          status: 'pending',
+        },
+      ],
+    });
+    assert.equal(task.status, 'running');
+
+    const onMsg = handlers.get('message');
+    assert.ok(onMsg);
+    onMsg(JSON.stringify({ type: 'action_ack', taskId: task.id, stepId: 'step_yt', phase: 'verifying', message: 'Loading YouTube' }));
+    assert.equal(engine.getDiagnostics(owner, true).executionPhase, 'verifying');
+    assert.equal(engine.getDiagnostics(owner, true).ackCount, 1);
+
+    const resultPayload = JSON.stringify({
+      type: 'action_result',
+      taskId: task.id,
+      stepId: 'step_yt',
+      actionId: 'act_unique_1',
+      ok: true,
+      message: 'Verified YouTube tab loaded',
+      activeUrl: 'https://www.youtube.com/',
+    });
+    onMsg(resultPayload);
+    // Replay identical result (simulating socket reconnect duplicate)
+    onMsg(resultPayload);
+
+    const diag = engine.getDiagnostics(owner, true);
+    assert.equal(diag.executionPhase, 'listening');
+    assert.equal(diag.activeTaskId, null);
+    assert.equal(diag.completedTasks, 1);
+    assert.equal(diag.droppedDuplicates, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

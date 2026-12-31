@@ -1,14 +1,12 @@
-import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
 import { resolveSupabaseBaseUrl } from '../memory/supabaseMemoryStore.ts';
 
 export const SUPABASE_REFRESH_COOKIE = 'nexora_sb_rt';
-export const SUPABASE_PKCE_COOKIE = 'nexora_sb_pkce';
-export const SUPABASE_OAUTH_STATE_COOKIE = 'nexora_sb_state';
 
 export interface SupabaseAuthUser {
   id: string;
   email: string;
+  phone?: string;
   displayName?: string;
   avatarUrl?: string | null;
 }
@@ -26,8 +24,15 @@ export interface SupabaseSessionPayload {
 
 export interface SupabaseAuthProvidersStatus {
   configured: boolean;
+  phoneEnabled: boolean;
   emailEnabled: boolean;
-  googleEnabled: boolean;
+  error?: string;
+}
+
+export interface SupabasePhoneOtpResult {
+  ok: boolean;
+  phone?: string;
+  retryAfterSeconds?: number;
   error?: string;
 }
 
@@ -49,6 +54,40 @@ export interface SupabaseLoginHistoryRow {
   event_type: string;
   user_agent: string | null;
   created_at: string;
+}
+
+// Lightweight in-memory sliding-window rate limiting to protect SMS OTP quota & prevent brute force.
+const SEND_COOLDOWN_MS = 30_000;
+const RATE_WINDOW_MS = 15 * 60_000;
+const MAX_SENDS_PER_IP = 10;
+const MAX_VERIFIES_PER_PHONE = 10;
+const MAX_VERIFIES_PER_IP = 20;
+
+const lastSendByPhone = new Map<string, number>();
+const sendTimestampsByIp = new Map<string, number[]>();
+const verifyTimestampsByPhone = new Map<string, number[]>();
+const verifyTimestampsByIp = new Map<string, number[]>();
+
+function pruneTimestamps(map: Map<string, number[]>, key: string, now: number): number[] {
+  const existing = map.get(key);
+  if (!existing) return [];
+  const fresh = existing.filter((t) => now - t < RATE_WINDOW_MS);
+  if (fresh.length === 0) map.delete(key);
+  else map.set(key, fresh);
+  return fresh;
+}
+
+function getClientIp(req?: Request): string {
+  if (!req) return 'unknown';
+  const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return fwd || req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+export function resetPhoneOtpRateLimitsForTests(): void {
+  lastSendByPhone.clear();
+  sendTimestampsByIp.clear();
+  verifyTimestampsByPhone.clear();
+  verifyTimestampsByIp.clear();
 }
 
 function getPublishableKey(): string {
@@ -116,20 +155,6 @@ export function clearRefreshCookie(res: Response): void {
   );
 }
 
-function setTempOAuthCookie(res: Response, name: string, value: string, maxAgeSec = 600): void {
-  appendSetCookie(
-    res,
-    `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; Secure; SameSite=None; Partitioned`,
-  );
-}
-
-function clearTempOAuthCookie(res: Response, name: string): void {
-  appendSetCookie(
-    res,
-    `${name}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`,
-  );
-}
-
 export function extractAuthError(status: number, bodyText: string): string {
   try {
     const json = JSON.parse(bodyText) as Record<string, unknown>;
@@ -144,6 +169,43 @@ export function extractAuthError(status: number, bodyText: string): string {
     // Fallback below
   }
   return `Sign-in failed (HTTP ${status}).`;
+}
+
+/**
+ * Normalizes a phone number into E.164 format.
+ * 10-digit Indian mobile numbers (starting 6–9) default to +91 when no country code is provided.
+ */
+export function normalizePhoneNumber(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const compact = raw.trim().replace(/[\s\-().]+/g, '');
+  if (!compact) return '';
+
+  if (/^[6-9]\d{9}$/.test(compact)) {
+    return `+91${compact}`;
+  }
+  if (/^0[6-9]\d{9}$/.test(compact)) {
+    return `+91${compact.slice(1)}`;
+  }
+  if (/^\+[1-9]\d{7,14}$/.test(compact)) {
+    return compact;
+  }
+  if (/^[1-9]\d{10,14}$/.test(compact)) {
+    return `+${compact}`;
+  }
+  return '';
+}
+
+export function normalizeOtpCode(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!/^\d{4,8}$/.test(trimmed)) return '';
+  return trimmed;
+}
+
+export function maskPhoneNumber(e164: string): string {
+  if (!e164) return '';
+  if (e164.length <= 6) return e164;
+  return `${e164.slice(0, Math.min(3, e164.length - 4))}${'*'.repeat(Math.max(2, e164.length - 7))}${e164.slice(-4)}`;
 }
 
 function normalizeEmail(raw: unknown): string {
@@ -163,8 +225,17 @@ function sanitizeUserAgent(req?: Request): string | null {
 }
 
 function toAuthUser(
-  rawUser: { id?: string; email?: string; user_metadata?: Record<string, unknown> } | undefined | null,
+  rawUser:
+    | {
+        id?: string;
+        email?: string;
+        phone?: string;
+        user_metadata?: Record<string, unknown>;
+      }
+    | undefined
+    | null,
   fallbackEmail = '',
+  fallbackPhone = '',
 ): SupabaseAuthUser | null {
   if (!rawUser?.id) return null;
   const meta = rawUser.user_metadata || {};
@@ -176,9 +247,12 @@ function toAuthUser(
     (typeof meta.avatar_url === 'string' && meta.avatar_url.trim()) ||
     (typeof meta.picture === 'string' && meta.picture.trim()) ||
     null;
+  const rawPhone = (rawUser.phone || fallbackPhone || '').trim();
+  const normalizedPhone = rawPhone ? (rawPhone.startsWith('+') ? rawPhone : `+${rawPhone}`) : undefined;
   return {
     id: rawUser.id,
     email: rawUser.email || fallbackEmail,
+    phone: normalizedPhone,
     displayName: displayName || undefined,
     avatarUrl,
   };
@@ -196,7 +270,7 @@ function isTableMissingResponse(status: number, bodyText: string): boolean {
  */
 export async function recordSupabaseAuthEvent(params: {
   user: SupabaseAuthUser;
-  authMethod: 'email' | 'google';
+  authMethod: 'phone' | 'email';
   eventType: 'sign_in' | 'sign_up' | 'sign_out';
   userAgent?: string | null;
 }): Promise<{ synced: boolean; missingTables: string[] }> {
@@ -215,6 +289,10 @@ export async function recordSupabaseAuthEvent(params: {
   };
 
   if (params.eventType !== 'sign_out') {
+    const fallbackName =
+      params.user.displayName ||
+      (params.user.email ? params.user.email.split('@')[0] : '') ||
+      (params.user.phone ? maskPhoneNumber(params.user.phone) : 'NEXORA Member');
     try {
       const profileRes = await fetch(`${baseUrl}/rest/v1/profiles?on_conflict=id`, {
         method: 'POST',
@@ -222,9 +300,7 @@ export async function recordSupabaseAuthEvent(params: {
         body: JSON.stringify({
           id: params.user.id,
           email: params.user.email || null,
-          display_name:
-            params.user.displayName ||
-            (params.user.email ? params.user.email.split('@')[0] : 'NEXORA Member'),
+          display_name: fallbackName,
           avatar_url: params.user.avatarUrl || null,
           account_status: 'active',
           last_login_at: now,
@@ -295,7 +371,7 @@ export async function getSupabaseAuthProviders(): Promise<SupabaseAuthProvidersS
   const apikey = getPublishableKey();
   const baseUrl = resolveSupabaseBaseUrl();
   if (!apikey || !baseUrl) {
-    return { configured: false, emailEnabled: false, googleEnabled: false };
+    return { configured: false, phoneEnabled: false, emailEnabled: false };
   }
   try {
     const res = await fetch(`${baseUrl}/auth/v1/settings`, {
@@ -306,128 +382,115 @@ export async function getSupabaseAuthProviders(): Promise<SupabaseAuthProvidersS
     if (!res.ok) {
       return {
         configured: true,
-        emailEnabled: true,
-        googleEnabled: false,
+        phoneEnabled: false,
+        emailEnabled: false,
         error: `Could not check sign-in providers (HTTP ${res.status}).`,
       };
     }
     const json = (await res.json()) as { external?: Record<string, boolean> };
     return {
       configured: true,
+      phoneEnabled: Boolean(json.external?.phone),
       emailEnabled: json.external?.email !== false,
-      googleEnabled: Boolean(json.external?.google),
     };
   } catch {
     return {
       configured: true,
-      emailEnabled: true,
-      googleEnabled: false,
+      phoneEnabled: false,
+      emailEnabled: false,
       error: 'Could not reach account service.',
     };
   }
 }
 
-export function generatePkcePair(): { verifier: string; challenge: string; state: string } {
-  const verifier = crypto.randomBytes(32).toString('base64url');
-  const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
-  const state = crypto.randomBytes(16).toString('base64url');
-  return { verifier, challenge, state };
-}
-
-export function resolveRequestOrigin(req: Request): string {
-  const appUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
-  if (appUrl && /^https?:\/\//i.test(appUrl)) {
-    return appUrl;
+function friendlyPhoneAuthError(raw: string): string {
+  const lower = raw.toLowerCase();
+  if (lower.includes('phone') && (lower.includes('disabled') || lower.includes('unsupported'))) {
+    return 'Phone OTP sign-in is turned off in Supabase. Enable Phone Auth and configure an SMS provider in Authentication → Providers → Phone.';
   }
-  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
-  const proto = forwardedProto || req.protocol || 'https';
-  const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
-  const host = forwardedHost || String(req.headers.host || 'localhost:3000');
-  return `${proto}://${host}`;
+  if (lower.includes('sms') || lower.includes('twilio') || lower.includes('messagebird') || lower.includes('vonage') || lower.includes('textlocal')) {
+    return 'Could not send SMS right now. Please verify your SMS provider settings in Supabase Authentication → Providers → Phone.';
+  }
+  if (lower.includes('token has expired') || lower.includes('invalid') && lower.includes('otp')) {
+    return 'That OTP is invalid or expired. Please request a new code and try again.';
+  }
+  if (lower.includes('rate limit') || lower.includes('too many')) {
+    return 'Too many OTP requests. Please wait a minute and try again.';
+  }
+  return raw;
 }
 
-export function beginSupabaseGoogleOAuth(req: Request, res: Response): string {
-  const baseUrl = resolveSupabaseBaseUrl();
-  const { verifier, challenge, state } = generatePkcePair();
-  const origin = resolveRequestOrigin(req);
-  const redirectTo = `${origin}/api/supabase/auth/callback?state=${encodeURIComponent(state)}`;
-
-  setTempOAuthCookie(res, SUPABASE_PKCE_COOKIE, verifier, 600);
-  setTempOAuthCookie(res, SUPABASE_OAUTH_STATE_COOKIE, state, 600);
-
-  const authUrl = new URL(`${baseUrl}/auth/v1/authorize`);
-  authUrl.searchParams.set('provider', 'google');
-  authUrl.searchParams.set('redirect_to', redirectTo);
-  authUrl.searchParams.set('code_challenge', challenge);
-  authUrl.searchParams.set('code_challenge_method', 'S256');
-  return authUrl.toString();
-}
-
-export async function completeSupabaseGoogleOAuthCallback(
-  req: Request,
-  res: Response,
-): Promise<{ ok: boolean; error?: string }> {
+/**
+ * Requests a one-time SMS passcode from Supabase Auth for registration, sign-in,
+ * or account recovery using the user's phone number.
+ */
+export async function sendSupabasePhoneOtp(
+  phoneRaw: unknown,
+  req?: Request,
+): Promise<SupabasePhoneOtpResult> {
   const apikey = getPublishableKey();
   const baseUrl = resolveSupabaseBaseUrl();
-  const code = typeof req.query.code === 'string' ? req.query.code.trim() : '';
-  const queryError =
-    (typeof req.query.error_description === 'string' && req.query.error_description.trim()) ||
-    (typeof req.query.error === 'string' && req.query.error.trim()) ||
-    '';
-  const stateParam = typeof req.query.state === 'string' ? req.query.state.trim() : '';
-  const savedState = parseCookieValue(req.headers.cookie, SUPABASE_OAUTH_STATE_COOKIE);
-  const verifier = parseCookieValue(req.headers.cookie, SUPABASE_PKCE_COOKIE);
-
-  clearTempOAuthCookie(res, SUPABASE_PKCE_COOKIE);
-  clearTempOAuthCookie(res, SUPABASE_OAUTH_STATE_COOKIE);
-
-  if (queryError) {
-    return { ok: false, error: queryError.slice(0, 180) };
-  }
   if (!apikey || !baseUrl) {
-    return { ok: false, error: 'Account service is not configured.' };
-  }
-  if (!code || !verifier) {
-    return { ok: false, error: 'Sign-in session expired. Please try again.' };
-  }
-  if (savedState && stateParam && savedState !== stateParam) {
-    return { ok: false, error: 'Sign-in verification failed. Please try again.' };
+    return { ok: false, error: 'Account service is not configured on the server.' };
   }
 
-  const tokenRes = await fetch(`${baseUrl}/auth/v1/token?grant_type=pkce`, {
+  const phone = normalizePhoneNumber(phoneRaw);
+  if (!phone) {
+    return {
+      ok: false,
+      error: 'Enter a valid mobile number (e.g. 9876543210 or +919876543210).',
+    };
+  }
+
+  const now = Date.now();
+  const lastSend = lastSendByPhone.get(phone) || 0;
+  if (now - lastSend < SEND_COOLDOWN_MS) {
+    const retryAfterSeconds = Math.ceil((SEND_COOLDOWN_MS - (now - lastSend)) / 1000);
+    return {
+      ok: false,
+      phone,
+      retryAfterSeconds,
+      error: `Please wait ${retryAfterSeconds}s before requesting another OTP.`,
+    };
+  }
+
+  const ip = getClientIp(req);
+  const ipSends = pruneTimestamps(sendTimestampsByIp, ip, now);
+  if (ipSends.length >= MAX_SENDS_PER_IP) {
+    return {
+      ok: false,
+      error: 'Too many OTP requests from this network. Please wait a few minutes and try again.',
+    };
+  }
+
+  const authRes = await fetch(`${baseUrl}/auth/v1/otp`, {
     method: 'POST',
     headers: { apikey, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ auth_code: code, code_verifier: verifier }),
+    body: JSON.stringify({ phone, create_user: true }),
     signal: AbortSignal.timeout(10_000),
   });
-  const text = await tokenRes.text();
-  if (!tokenRes.ok) {
-    return { ok: false, error: extractAuthError(tokenRes.status, text) };
+
+  const text = await authRes.text();
+  if (!authRes.ok) {
+    return {
+      ok: false,
+      phone,
+      error: friendlyPhoneAuthError(extractAuthError(authRes.status, text)),
+    };
   }
 
-  const json = JSON.parse(text) as {
-    access_token?: string;
-    refresh_token?: string;
-    user?: { id?: string; email?: string; user_metadata?: Record<string, unknown> };
-  };
-  const user = toAuthUser(json.user);
-  if (!json.access_token || !user) {
-    return { ok: false, error: 'Google sign-in did not return a valid session.' };
-  }
-  if (json.refresh_token) {
-    setRefreshCookie(res, json.refresh_token);
-  }
-  await recordSupabaseAuthEvent({
-    user,
-    authMethod: 'google',
-    eventType: 'sign_in',
-    userAgent: sanitizeUserAgent(req),
-  });
-  return { ok: true };
+  lastSendByPhone.set(phone, now);
+  sendTimestampsByIp.set(ip, [...ipSends, now]);
+  return { ok: true, phone, retryAfterSeconds: Math.ceil(SEND_COOLDOWN_MS / 1000) };
 }
 
-export async function exchangeGoogleIdTokenForSupabase(
-  idTokenRaw: unknown,
+/**
+ * Verifies an SMS OTP code with Supabase Auth, sets an HttpOnly refresh cookie,
+ * and returns an in-memory session payload.
+ */
+export async function verifySupabasePhoneOtp(
+  phoneRaw: unknown,
+  codeRaw: unknown,
   req: Request,
   res: Response,
 ): Promise<SupabaseSessionPayload> {
@@ -440,27 +503,58 @@ export async function exchangeGoogleIdTokenForSupabase(
       user: null,
       accessToken: null,
       expiresAt: null,
-      error: 'Account service is not configured.',
+      error: 'Account service is not configured on the server.',
     };
   }
-  const idToken = typeof idTokenRaw === 'string' ? idTokenRaw.trim() : '';
-  if (!idToken || idToken.length < 40) {
+
+  const phone = normalizePhoneNumber(phoneRaw);
+  if (!phone) {
     return {
       authenticated: false,
       configured: true,
       user: null,
       accessToken: null,
       expiresAt: null,
-      error: 'Google sign-in token missing.',
+      error: 'Enter a valid mobile number.',
     };
   }
 
-  const authRes = await fetch(`${baseUrl}/auth/v1/token?grant_type=id_token`, {
+  const token = normalizeOtpCode(codeRaw);
+  if (!token) {
+    return {
+      authenticated: false,
+      configured: true,
+      user: null,
+      accessToken: null,
+      expiresAt: null,
+      error: 'Enter the 6-digit OTP code sent to your phone.',
+    };
+  }
+
+  const now = Date.now();
+  const ip = getClientIp(req);
+  const phoneAttempts = pruneTimestamps(verifyTimestampsByPhone, phone, now);
+  const ipAttempts = pruneTimestamps(verifyTimestampsByIp, ip, now);
+  if (phoneAttempts.length >= MAX_VERIFIES_PER_PHONE || ipAttempts.length >= MAX_VERIFIES_PER_IP) {
+    return {
+      authenticated: false,
+      configured: true,
+      user: null,
+      accessToken: null,
+      expiresAt: null,
+      error: 'Too many verification attempts. Please wait a few minutes and try again.',
+    };
+  }
+  verifyTimestampsByPhone.set(phone, [...phoneAttempts, now]);
+  verifyTimestampsByIp.set(ip, [...ipAttempts, now]);
+
+  const authRes = await fetch(`${baseUrl}/auth/v1/verify`, {
     method: 'POST',
     headers: { apikey, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ provider: 'google', id_token: idToken }),
+    body: JSON.stringify({ type: 'sms', phone, token }),
     signal: AbortSignal.timeout(10_000),
   });
+
   const text = await authRes.text();
   if (!authRes.ok) {
     return {
@@ -469,7 +563,7 @@ export async function exchangeGoogleIdTokenForSupabase(
       user: null,
       accessToken: null,
       expiresAt: null,
-      error: extractAuthError(authRes.status, text),
+      error: friendlyPhoneAuthError(extractAuthError(authRes.status, text)),
     };
   }
 
@@ -477,9 +571,15 @@ export async function exchangeGoogleIdTokenForSupabase(
     access_token?: string;
     refresh_token?: string;
     expires_at?: number;
-    user?: { id?: string; email?: string; user_metadata?: Record<string, unknown> };
+    user?: {
+      id?: string;
+      email?: string;
+      phone?: string;
+      user_metadata?: Record<string, unknown>;
+    };
   };
-  const user = toAuthUser(json.user);
+
+  const user = toAuthUser(json.user, '', phone);
   if (!json.access_token || !user) {
     return {
       authenticated: false,
@@ -487,18 +587,24 @@ export async function exchangeGoogleIdTokenForSupabase(
       user: null,
       accessToken: null,
       expiresAt: null,
-      error: 'Google sign-in did not return a valid session.',
+      error: 'Verification succeeded, but no active session was returned.',
     };
   }
+
+  // Clear per-phone failure throttle once verification succeeds.
+  verifyTimestampsByPhone.delete(phone);
+
   if (json.refresh_token) {
     setRefreshCookie(res, json.refresh_token);
   }
+
   const sync = await recordSupabaseAuthEvent({
     user,
-    authMethod: 'google',
+    authMethod: 'phone',
     eventType: 'sign_in',
     userAgent: sanitizeUserAgent(req),
   });
+
   return {
     authenticated: true,
     configured: true,
@@ -563,7 +669,7 @@ export async function signInSupabaseEmail(
     access_token?: string;
     refresh_token?: string;
     expires_at?: number;
-    user?: { id?: string; email?: string; user_metadata?: Record<string, unknown> };
+    user?: { id?: string; email?: string; phone?: string; user_metadata?: Record<string, unknown> };
   };
   const user = toAuthUser(json.user, email);
   if (!json.access_token || !user) {
@@ -649,7 +755,7 @@ export async function signUpSupabaseEmail(
     access_token?: string;
     refresh_token?: string;
     expires_at?: number;
-    user?: { id?: string; email?: string; user_metadata?: Record<string, unknown> };
+    user?: { id?: string; email?: string; phone?: string; user_metadata?: Record<string, unknown> };
     id?: string;
     email?: string;
   };
@@ -735,7 +841,7 @@ export async function restoreSupabaseSession(
       access_token?: string;
       refresh_token?: string;
       expires_at?: number;
-      user?: { id?: string; email?: string; user_metadata?: Record<string, unknown> };
+      user?: { id?: string; email?: string; phone?: string; user_metadata?: Record<string, unknown> };
     };
     const user = toAuthUser(json.user);
     if (!json.access_token || !user) {
@@ -837,12 +943,13 @@ export async function signOutSupabaseSession(req: Request, res: Response): Promi
         const raw = (await userRes.json().catch(() => null)) as {
           id?: string;
           email?: string;
+          phone?: string;
         } | null;
         const user = toAuthUser(raw);
         if (user) {
           void recordSupabaseAuthEvent({
             user,
-            authMethod: 'email',
+            authMethod: user.phone ? 'phone' : 'email',
             eventType: 'sign_out',
             userAgent: sanitizeUserAgent(req),
           });

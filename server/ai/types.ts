@@ -111,6 +111,7 @@ export interface AdminProviderView {
   envVar: string;
   modelEnvVar: string;
   configured: boolean;
+  maskedKey: string | null;
   credentialSource: 'env' | 'runtime_memory' | 'none';
   optional: boolean;
   enabled: boolean;
@@ -285,7 +286,7 @@ export const PROVIDER_DEFINITIONS: Record<ProviderId, ProviderDefinition> = {
   },
 };
 
-export const DEFAULT_PROVIDER_ORDER: ProviderId[] = ['openai', 'claude', 'gemini'];
+export const DEFAULT_PROVIDER_ORDER: ProviderId[] = ['claude', 'openai', 'gemini'];
 
 export const ALL_PROVIDER_IDS: ProviderId[] = [...DEFAULT_PROVIDER_ORDER];
 

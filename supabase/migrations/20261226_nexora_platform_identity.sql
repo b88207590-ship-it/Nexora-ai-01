@@ -39,8 +39,12 @@ VALUES (
       "role": "Founder & Creator of NEXORA AI"
     },
     "coFounder": {
-      "name": "DEVARAJU",
+      "name": "DEVADAJAJU",
       "role": "Co-Founder of NEXORA AI"
+    },
+    "ceo": {
+      "name": "ADITYA VISHNU",
+      "role": "CEO of NEXORA AI"
     }
   }'::jsonb,
   true,

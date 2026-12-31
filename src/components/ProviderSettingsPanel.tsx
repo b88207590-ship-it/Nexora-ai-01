@@ -11,11 +11,14 @@ import {
   KeyRound,
   RefreshCw,
   ShieldCheck,
+  Trash2,
   Zap,
 } from 'lucide-react';
 import { getCurrentIdToken, saveProviderMetadataSnapshot } from '../lib/firebase';
 import { AdminUsersOverviewCard } from './AdminUsersOverviewCard';
 import { ImageProviderAdminCard } from './ImageProviderAdminCard';
+import { OwnerDiagnosticsCard } from './OwnerDiagnosticsCard';
+import { ModelUpdatesAdminCard } from './ModelUpdatesAdminCard';
 
 type ProviderId = 'claude' | 'openai' | 'gemini';
 type ProviderHealth =
@@ -52,6 +55,7 @@ interface AdminProviderView {
   envVar: string;
   modelEnvVar: string;
   configured: boolean;
+  maskedKey: string | null;
   credentialSource: 'env' | 'runtime_memory' | 'none';
   optional: boolean;
   enabled: boolean;
@@ -358,6 +362,44 @@ export function ProviderSettingsPanel({ user }: { user: User | null }) {
     }
   };
 
+  const removeSessionKey = async (id: ProviderId) => {
+    setBusyId(`remove-${id}`);
+    setError(null);
+    try {
+      const res = await authFetch(`/api/admin/providers/${id}/credential`, {
+        method: 'DELETE',
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        message?: string;
+        removedMemoryKey?: boolean;
+        envKeyStillPresent?: boolean;
+        error?: string;
+        snapshot?: RouterAdminSnapshot;
+      };
+      if (!res.ok) throw new Error(data.error || 'Could not remove API key.');
+      if (keyEditorId === id) {
+        setKeyDraft('');
+        setKeyEditorId(null);
+      }
+      if (data.snapshot) {
+        setSnapshot(data.snapshot);
+        void syncToFirestore(data.snapshot);
+      }
+      setTestResults((prev) => ({
+        ...prev,
+        [id]: {
+          ok: !data.envKeyStillPresent,
+          text: data.message || 'API key removed.',
+        },
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to remove key.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const resetCooldown = async (id: ProviderId) => {
     setBusyId(`reset-${id}`);
     try {
@@ -463,7 +505,7 @@ export function ProviderSettingsPanel({ user }: { user: User | null }) {
                 <span>Automatic switching &amp; recovery</span>
               </p>
               <p className="text-[11px] text-[#D28B96]/85">
-                OpenAI → Claude → Gemini with anti-flapping restore
+                Claude → OpenAI → Gemini with anti-flapping restore
               </p>
             </div>
             <button
@@ -531,11 +573,14 @@ export function ProviderSettingsPanel({ user }: { user: User | null }) {
                       <p className="mt-1 text-[10px] text-[#D28B96]/85">
                         Secret: {provider.envVar} ·{' '}
                         {provider.credentialSource === 'env'
-                          ? 'Configured'
+                          ? 'Configured (Server Secret)'
                           : provider.credentialSource === 'runtime_memory'
                             ? 'Session key active'
                             : 'Not configured'}
                         {rateLimitText ? ` · Rate-limited (${rateLimitText})` : ''}
+                      </p>
+                      <p className="mt-0.5 text-[10px] font-mono text-[#F1DDE0]/80">
+                        Key: {provider.maskedKey ? provider.maskedKey : 'Not set'}
                       </p>
                     </div>
 
@@ -651,9 +696,16 @@ export function ProviderSettingsPanel({ user }: { user: User | null }) {
                     </div>
                   </div>
 
-                  {/* Last success / error */}
+                  {/* Last success / probe / error */}
                   <div className="space-y-0.5 text-[10px] text-[#D28B96]/85">
-                    <p>Last success: {formatShortTime(provider.metrics.lastSuccessAt)}</p>
+                    <p>
+                      Last successful connection: {formatShortTime(provider.metrics.lastSuccessAt)}
+                      {provider.metrics.lastProbeAt
+                        ? ` · Last test: ${formatShortTime(provider.metrics.lastProbeAt)} (${
+                            provider.metrics.lastProbeOk ? 'OK' : 'Failed'
+                          })`
+                        : ''}
+                    </p>
                     {provider.metrics.lastError && (
                       <p className="line-clamp-2 text-[#F1DDE0]/80">
                         Last error: {provider.metrics.lastError}
@@ -690,8 +742,27 @@ export function ProviderSettingsPanel({ user }: { user: User | null }) {
                       className="nexora-glass-pill inline-flex min-h-[28px] items-center gap-1 rounded-full px-2.5 text-[11px] font-medium text-[#D28B96] hover:text-[#F1DDE0]"
                     >
                       <KeyRound className="h-3 w-3" />
-                      <span>{isEditingKey ? 'Cancel' : 'Set key'}</span>
+                      <span>
+                        {isEditingKey
+                          ? 'Cancel'
+                          : provider.configured
+                            ? 'Update API key'
+                            : 'Save API key'}
+                      </span>
                     </button>
+                    {provider.configured && (
+                      <button
+                        type="button"
+                        onClick={() => void removeSessionKey(provider.id)}
+                        disabled={busyId === `remove-${provider.id}`}
+                        className="nexora-glass-pill inline-flex min-h-[28px] items-center gap-1 rounded-full px-2.5 text-[11px] font-medium text-[#D28B96] hover:text-[#F1DDE0] disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>
+                          {busyId === `remove-${provider.id}` ? 'Removing…' : 'Remove key'}
+                        </span>
+                      </button>
+                    )}
                     {(cooldownText || isAlertHealth(provider.metrics.health)) && (
                       <button
                         type="button"
@@ -705,23 +776,28 @@ export function ProviderSettingsPanel({ user }: { user: User | null }) {
 
                   {/* Ephemeral server-memory key entry (never persisted to Firestore/localStorage) */}
                   {isEditingKey && (
-                    <div className="flex items-center gap-1.5 pt-1">
-                      <input
-                        type="password"
-                        autoComplete="off"
-                        value={keyDraft}
-                        onChange={(e) => setKeyDraft(e.target.value)}
-                        placeholder={`Paste ${provider.envVar} (server memory only)`}
-                        className="nexora-input min-w-0 flex-1 rounded-xl px-2.5 py-1.5 text-[11px]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => void saveSessionKey(provider.id)}
-                        disabled={busyId === `key-${provider.id}`}
-                        className="nexora-accent-button min-h-[30px] shrink-0 rounded-full px-3 text-[11px] font-semibold disabled:opacity-50"
-                      >
-                        Save
-                      </button>
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="password"
+                          autoComplete="off"
+                          value={keyDraft}
+                          onChange={(e) => setKeyDraft(e.target.value)}
+                          placeholder={`Paste ${provider.envVar} (server memory only)`}
+                          className="nexora-input min-w-0 flex-1 rounded-xl px-2.5 py-1.5 text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void saveSessionKey(provider.id)}
+                          disabled={busyId === `key-${provider.id}`}
+                          className="nexora-accent-button min-h-[30px] shrink-0 rounded-full px-3 text-[11px] font-semibold disabled:opacity-50"
+                        >
+                          {provider.configured ? 'Update' : 'Save'}
+                        </button>
+                      </div>
+                      <p className="text-[10px] text-[#D28B96]/75">
+                        Stored only in server memory (never in browser storage or Firestore). Set permanent keys in Server Secrets / Firebase Secret Manager.
+                      </p>
                     </div>
                   )}
                 </div>
@@ -775,6 +851,10 @@ export function ProviderSettingsPanel({ user }: { user: User | null }) {
           <ImageProviderAdminCard />
 
           <AdminUsersOverviewCard />
+
+          <OwnerDiagnosticsCard />
+
+          <ModelUpdatesAdminCard />
 
           <p className="text-[10px] leading-relaxed text-[#D28B96]/80">
             Usage costs are estimates based on token rates, not exact billing balances. API secrets stay strictly server-side and are redacted from logs. Configure permanent secrets in Server Secrets or Firebase Secret Manager.

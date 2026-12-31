@@ -49,6 +49,7 @@ export interface SkyCursorState {
   targetRect?: { x: number; y: number; width: number; height: number } | null;
   monitorIndex?: number;
   scaleFactor?: number;
+  agentState?: 'idle' | 'listening' | 'thinking' | 'executing' | 'verifying' | 'completed' | 'error';
   seq: number;
   updatedAt: string;
 }
@@ -201,6 +202,116 @@ export interface SkyVoiceCommandResponse {
   document?: { title: string; filename: string; content: string };
   triggerImagePrompt?: string;
   agentTask?: { id: string; goal: string; status: string };
+}
+
+export type JarvisExecutionTarget =
+  | 'backend_ai'
+  | 'browser_api'
+  | 'gmail_oauth'
+  | 'whatsapp_draft'
+  | 'play_store'
+  | 'chrome_extension'
+  | 'desktop_companion'
+  | 'android_companion';
+
+export type JarvisStepCapability =
+  | 'implemented'
+  | 'requires_permission'
+  | 'requires_companion';
+
+export type JarvisStepStatus =
+  | 'pending'
+  | 'running'
+  | 'awaiting_confirmation'
+  | 'completed'
+  | 'failed'
+  | 'canceled';
+
+export interface JarvisTaskStep {
+  id: string;
+  title: string;
+  kind:
+    | 'open_website'
+    | 'open_app'
+    | 'close_app'
+    | 'switch_app'
+    | 'search_website'
+    | 'play_store_search'
+    | 'read_page'
+    | 'switch_tab'
+    | 'close_tab'
+    | 'open_downloads'
+    | 'open_recent_files'
+    | 'media_control'
+    | 'scroll'
+    | 'go_back'
+    | 'reel_nav'
+    | 'type_text'
+    | 'instagram_action'
+    | 'whatsapp_find_contact'
+    | 'whatsapp_prepare'
+    | 'whatsapp_send'
+    | 'gmail_read'
+    | 'gmail_search'
+    | 'gmail_summarize'
+    | 'gmail_draft'
+    | 'gmail_send'
+    | 'gmail_reply'
+    | 'gmail_organize'
+    | 'stop_all'
+    | 'conversation';
+  target: JarvisExecutionTarget;
+  deviceLabel?: string;
+  capability: JarvisStepCapability;
+  parallelGroup: number;
+  status: JarvisStepStatus;
+  requiresConfirmation: boolean;
+  confirmationReason?: string;
+  url?: string;
+  appId?: string;
+  query?: string;
+  contactName?: string;
+  emailTo?: string;
+  emailSubject?: string;
+  messageBody?: string;
+  resultIndex?: number;
+  preferTelugu?: boolean;
+  service?: 'youtube' | 'youtube_music' | 'spotify';
+  detail?: string;
+}
+
+export interface JarvisSessionContext {
+  activeApp?: string | null;
+  previousApp?: string | null;
+  lastSearchSite?: string | null;
+  lastSearchQuery?: string | null;
+  lastMediaApp?: string | null;
+  lastMediaQuery?: string | null;
+  lastContact?: string | null;
+  lastContactApp?: 'whatsapp' | 'gmail' | null;
+}
+
+export interface JarvisPendingSlot {
+  kind: 'email_body' | 'whatsapp_body';
+  recipient: string;
+  emailTo?: string;
+  subject?: string;
+  promptedAt: string;
+}
+
+export interface JarvisTurnResult {
+  kind: 'wake_greeting' | 'stop_all' | 'ask_followup' | 'task_plan' | 'conversation';
+  language: string;
+  spokenText: string;
+  islandState: 'idle' | 'listening' | 'thinking' | 'executing' | 'speaking' | 'completed';
+  steps: JarvisTaskStep[];
+  pendingSlot?: JarvisPendingSlot | null;
+  openGmail?: boolean;
+  gmailQuery?: string;
+  openUrl?: string;
+  openLabel?: string;
+  clientAction?: 'open_nexora_ai' | 'open_nexora_sky';
+  sessionContext?: JarvisSessionContext;
 }
 
 function buildHeaders(token?: string | null, hasJson = false): Record<string, string> {
@@ -386,4 +497,47 @@ export async function deleteSkyVoiceHistoryItem(id: string, token?: string | nul
     body: JSON.stringify({}),
   });
   await handleJson(res, 'Unable to delete voice history entry.');
+}
+
+export async function sendJarvisTurn(
+  params: {
+    command: string;
+    language?: string;
+    platform?: string;
+    pendingSlot?: JarvisPendingSlot | null;
+    sessionContext?: JarvisSessionContext | null;
+  },
+  token?: string | null,
+  signal?: AbortSignal,
+): Promise<JarvisTurnResult> {
+  const res = await fetch('/api/sky/jarvis/turn', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: buildHeaders(token, true),
+    body: JSON.stringify(params),
+    signal,
+  });
+  return handleJson<JarvisTurnResult>(res, 'Unable to reach NEXORA SKY central brain.');
+}
+
+export interface SkyDiagnosticsResponse {
+  sessionId: string | null;
+  status: string;
+  executionPhase: string;
+  activeTaskId: string | null;
+  totalTasks: number;
+  completedTasks: number;
+  failedTasks: number;
+  ackCount: number;
+  droppedDuplicates: number;
+  lastAckAt: string | null;
+  lastError: string | null;
+}
+
+export async function fetchSkyDiagnostics(token?: string | null): Promise<SkyDiagnosticsResponse> {
+  const res = await fetch('/api/sky/diagnostics', {
+    credentials: 'same-origin',
+    headers: buildHeaders(token),
+  });
+  return handleJson<SkyDiagnosticsResponse>(res, 'Unable to load NEXORA SKY diagnostics.');
 }

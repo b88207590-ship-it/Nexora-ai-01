@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="35%" r="75%">
+      <stop offset="0%" stop-color="#421B29" />
+      <stop offset="55%" stop-color="#1D1015" />
+      <stop offset="100%" stop-color="#11080B" />
+    </radialGradient>
+    <radialGradient id="orb" cx="42%" cy="38%" r="60%">
+      <stop offset="0%" stop-color="#F1DDE0" stop-opacity="0.92" />
+      <stop offset="28%" stop-color="#D4AF6A" stop-opacity="0.88" />
+      <stop offset="68%" stop-color="#A64C61" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#421B29" />
+    </radialGradient>
+    <linearGradient id="ring" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#D4AF6A" />
+      <stop offset="50%" stop-color="#F1DDE0" stop-opacity="0.9" />
+      <stop offset="100%" stop-color="#A64C61" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)" />
+  <circle cx="256" cy="256" r="176" stroke="url(#ring)" stroke-width="6" stroke-opacity="0.72" />
+  <circle cx="256" cy="256" r="144" stroke="#D28B96" stroke-width="2" stroke-opacity="0.32" stroke-dasharray="14 10" />
+  <circle cx="256" cy="256" r="96" fill="url(#orb)" />
+  <path d="M174 282C210 218 302 218 338 282" stroke="#1D1015" stroke-opacity="0.45" stroke-width="10" stroke-linecap="round" />
+  <circle cx="256" cy="256" r="22" fill="#F1DDE0" />
+</svg>

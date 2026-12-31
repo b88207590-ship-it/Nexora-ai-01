@@ -82,10 +82,14 @@ export class PcmPlaybackQueue {
 
   ensureContext(): AudioContext {
     if (!this.ctx || this.ctx.state === 'closed') {
-      this.ctx = new AudioContext({ sampleRate: this.sampleRate });
+      try {
+        this.ctx = new AudioContext({ sampleRate: this.sampleRate });
+      } catch {
+        this.ctx = new AudioContext();
+      }
     }
     if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+      void this.ctx.resume().catch(() => {});
     }
     return this.ctx;
   }
@@ -114,6 +118,15 @@ export class PcmPlaybackQueue {
       this.activeSources.delete(source);
     };
     return rms;
+  }
+
+  getRemainingPlaybackMs(): number {
+    if (!this.ctx || this.ctx.state === 'closed') return 0;
+    return Math.max(0, Math.round((this.nextStartTime - this.ctx.currentTime) * 1000));
+  }
+
+  isPlaying(): boolean {
+    return this.activeSources.size > 0 || this.getRemainingPlaybackMs() > 30;
   }
 
   stopAll(): void {

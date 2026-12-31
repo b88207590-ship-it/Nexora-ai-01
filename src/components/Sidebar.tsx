@@ -1,16 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   Check,
+  ChevronUp,
   History,
   Info,
+  LogOut,
   MessageSquarePlus,
   Monitor,
   Pencil,
-  Search,
   Settings,
   Trash2,
-  UserRound,
   X,
 } from 'lucide-react';
 import type {
@@ -21,9 +21,9 @@ import type {
   UserPreferences,
 } from '../types';
 import { filterConversations, formatRelativeTime, sanitizeTitle } from '../utils/chatUtils';
-import type { SupabaseSessionUser } from '../lib/supabaseSession';
+import { formatPhoneDisplay, type SupabaseSessionUser } from '../lib/supabaseSession';
 import { NexoraBrandMark } from './NexoraBrandMark';
-import { AboutPanel, AccountPanel, SettingsPanel } from './SidebarPanels';
+import { AboutPanel, SettingsPanel } from './SidebarPanels';
 import { VoiceHistorySection } from './VoiceHistorySection';
 
 interface SidebarProps {
@@ -39,10 +39,6 @@ interface SidebarProps {
   onRenameConversation: (id: string, title: string) => Promise<void>;
   onDeleteConversation: (conversation: Conversation) => void;
   user: User | null;
-  authNotice: string | null;
-  isSigningIn: boolean;
-  onSignIn: () => void;
-  onSignOut: () => void;
   preferences: UserPreferences;
   onSavePreferences: (next: UserPreferences) => void;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
@@ -51,13 +47,12 @@ interface SidebarProps {
   supabaseAccessToken: string | null;
   onSupabaseSessionChange: (user: SupabaseSessionUser | null, accessToken: string | null) => void;
   onOpenSkyWorkspace: () => void;
+  onLogout: () => void;
 }
 
 const NAV_ITEMS: Array<{ id: SidebarSection; label: string; icon: typeof History }> = [
   { id: 'history', label: 'Chat History', icon: History },
-  { id: 'search', label: 'Search Chats', icon: Search },
   { id: 'sky', label: 'NEXORA SKY', icon: Monitor },
-  { id: 'account', label: 'Account / Profile', icon: UserRound },
   { id: 'settings', label: 'Settings', icon: Settings },
   { id: 'about', label: 'About NEXORA AI', icon: Info },
 ];
@@ -77,23 +72,72 @@ export function Sidebar(props: SidebarProps) {
     onDeleteConversation,
   } = props;
 
-  const [searchQuery, setSearchQuery] = useState('');
   const [historyTab, setHistoryTab] = useState<'chats' | 'voice'>('chats');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const profileContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const formattedPhone = formatPhoneDisplay(props.supabaseUser?.phone);
+  const profileName =
+    props.supabaseUser?.displayName?.trim() ||
+    formattedPhone ||
+    props.supabaseUser?.email?.split('@')[0] ||
+    'NEXORA Member';
+  const profileSubtitle =
+    props.supabaseUser?.displayName?.trim()
+      ? formattedPhone || props.supabaseUser?.email || ''
+      : formattedPhone
+        ? 'Verified phone account'
+        : props.supabaseUser?.email || '';
+  const profileAvatar = props.supabaseUser?.avatarUrl || null;
+  const profileInitial = (
+    props.supabaseUser?.displayName?.trim() ||
+    props.supabaseUser?.email ||
+    'N'
+  )
+    .charAt(0)
+    .toUpperCase();
 
   useEffect(() => {
-    if (!open) return;
+    setAvatarFailed(false);
+  }, [profileAvatar]);
+
+  useEffect(() => {
+    if (!open) {
+      setProfileOpen(false);
+      return;
+    }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (profileOpen) {
+          setProfileOpen(false);
+        } else {
+          onClose();
+        }
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, onClose, profileOpen]);
+
+  useEffect(() => {
+    if (!profileOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (profileContainerRef.current && target && !profileContainerRef.current.contains(target)) {
+        setProfileOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [profileOpen]);
 
   const filteredConversations = filterConversations(
     conversations,
-    activeSection === 'search' ? searchQuery : '',
+    '',
     messagesByConversation,
   );
 
@@ -192,28 +236,8 @@ export function Sidebar(props: SidebarProps) {
 
         {/* Active Section Content */}
         <div className="nexora-scroll flex-1 overflow-y-auto px-4 pt-4 pb-8">
-          {(activeSection === 'history' || activeSection === 'search') && (
+          {activeSection === 'history' && (
             <div className="space-y-3">
-              {activeSection === 'search' && (
-                <div>
-                  <label htmlFor="nexora-search-input" className="sr-only">
-                    Search chats
-                  </label>
-                  <div className="relative">
-                    <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D28B96]" />
-                    <input
-                      id="nexora-search-input"
-                      type="search"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search titles or messages…"
-                      autoFocus
-                      className="nexora-input w-full rounded-2xl py-2.5 pl-9 pr-3 text-sm"
-                    />
-                  </div>
-                </div>
-              )}
-
               {activeSection === 'history' && (
                 <div className="grid grid-cols-2 gap-1 rounded-2xl border border-[#D28B96]/25 bg-[#1D1015]/45 p-1">
                   <button
@@ -250,7 +274,7 @@ export function Sidebar(props: SidebarProps) {
               <>
               <div className="flex items-center justify-between px-0.5">
                 <h3 className="text-xs font-semibold tracking-wide text-[#D28B96]">
-                  {activeSection === 'search' ? 'Matching Chats' : 'Recent Chats'}
+                  Recent Chats
                 </h3>
                 <span className="text-xs text-[#D28B96]/80 tabular-nums">
                   {filteredConversations.length}
@@ -259,9 +283,7 @@ export function Sidebar(props: SidebarProps) {
 
               {filteredConversations.length === 0 ? (
                 <p className="pt-4 text-center text-sm text-[#D28B96]/85">
-                  {activeSection === 'search' && searchQuery.trim()
-                    ? 'No conversations match your search.'
-                    : 'Your conversations will appear here.'}
+                  Your conversations will appear here.
                 </p>
               ) : (
                 <ul className="space-y-1.5">
@@ -356,31 +378,9 @@ export function Sidebar(props: SidebarProps) {
                   })}
                 </ul>
               )}
-              {activeSection === 'search' && (
-                <div className="border-t border-[#D28B96]/20 pt-4">
-                  <VoiceHistorySection
-                    supabaseAccessToken={props.supabaseAccessToken}
-                    searchQuery={searchQuery}
-                    showInlineSearch={false}
-                  />
-                </div>
-              )}
               </>
               )}
             </div>
-          )}
-
-          {activeSection === 'account' && (
-            <AccountPanel
-              user={props.user}
-              authNotice={props.authNotice}
-              isSigningIn={props.isSigningIn}
-              onSignIn={props.onSignIn}
-              onSignOut={props.onSignOut}
-              supabaseUser={props.supabaseUser}
-              supabaseAccessToken={props.supabaseAccessToken}
-              onSupabaseSessionChange={props.onSupabaseSessionChange}
-            />
           )}
 
           {activeSection === 'settings' && (
@@ -401,6 +401,95 @@ export function Sidebar(props: SidebarProps) {
 
           {activeSection === 'about' && <AboutPanel />}
         </div>
+
+        {/* Bottom Profile Area — sole place displaying the signed-in Google account */}
+        {props.supabaseUser && (
+          <div
+            ref={profileContainerRef}
+            className="relative shrink-0 border-t border-[#D28B96]/20 px-3 py-3"
+          >
+            {profileOpen && (
+              <div
+                role="dialog"
+                aria-label="Account profile"
+                className="nexora-glass-strong absolute right-3 bottom-full left-3 mb-2 rounded-2xl p-4 shadow-[0_18px_48px_rgba(29,16,21,0.78)]"
+              >
+                <div className="flex items-center gap-3">
+                  {profileAvatar && !avatarFailed ? (
+                    <img
+                      src={profileAvatar}
+                      alt={profileName}
+                      referrerPolicy="no-referrer"
+                      onError={() => setAvatarFailed(true)}
+                      className="h-11 w-11 shrink-0 rounded-full border border-[#D28B96]/55 object-cover"
+                    />
+                  ) : (
+                    <div className="nexora-accent-button flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-sm font-bold">
+                      {profileInitial}
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-semibold text-[#F1DDE0]">
+                      {profileName}
+                    </p>
+                    {profileSubtitle && (
+                      <p className="truncate text-xs text-[#D28B96]">{profileSubtitle}</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="mt-3.5 border-t border-[#D28B96]/18 pt-3">
+                  <button
+                    type="button"
+                    disabled={loggingOut}
+                    onClick={() => {
+                      setLoggingOut(true);
+                      setProfileOpen(false);
+                      props.onLogout();
+                    }}
+                    className="nexora-glass-pill flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full text-sm font-medium text-[#F1DDE0] transition-colors hover:border-[#A64C61] hover:bg-[#702B40]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D28B96] disabled:opacity-60"
+                  >
+                    <LogOut className="h-4 w-4 text-[#D28B96]" />
+                    <span>{loggingOut ? 'Logging out…' : 'Log out'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setProfileOpen((prev) => !prev)}
+              aria-expanded={profileOpen}
+              aria-label={`Account menu for ${profileName}`}
+              className="flex min-h-[52px] w-full items-center gap-3 rounded-2xl border border-[#D28B96]/22 bg-[#421B29]/55 px-3 py-2 text-left transition-colors hover:border-[#A64C61]/70 hover:bg-[#702B40]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D28B96]"
+            >
+              {profileAvatar && !avatarFailed ? (
+                <img
+                  src={profileAvatar}
+                  alt={profileName}
+                  referrerPolicy="no-referrer"
+                  onError={() => setAvatarFailed(true)}
+                  className="h-9 w-9 shrink-0 rounded-full border border-[#D28B96]/50 object-cover"
+                />
+              ) : (
+                <div className="nexora-accent-button flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold">
+                  {profileInitial}
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-medium text-[#F1DDE0]">{profileName}</p>
+                {profileSubtitle && (
+                  <p className="truncate text-[11px] text-[#D28B96]/85">{profileSubtitle}</p>
+                )}
+              </div>
+              <ChevronUp
+                className={`h-4 w-4 shrink-0 text-[#D28B96] transition-transform duration-200 ${
+                  profileOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+          </div>
+        )}
       </aside>
     </>
   );

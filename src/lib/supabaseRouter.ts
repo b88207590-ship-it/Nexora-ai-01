@@ -1,8 +1,7 @@
 import { needsRealtimeLocalData } from './liveQuery';
 
-export const DEFAULT_SUPABASE_URL = 'https://jhvjozhlbglduqwvfpbv.supabase.co';
 export const SUPABASE_AI_ROUTER_PATH = '/functions/v1/ai-router';
-export const SUPABASE_PROVIDER_FALLBACK_ORDER = ['openai', 'claude', 'gemini'] as const;
+export const SUPABASE_PROVIDER_FALLBACK_ORDER = ['claude', 'openai', 'gemini'] as const;
 
 const SUPABASE_REQUEST_TIMEOUT_MS = 2_000;
 const SUPABASE_COOLDOWN_MS = 5 * 60_000;
@@ -33,15 +32,37 @@ export interface SupabaseRouterConfig {
   timeoutMs?: number;
 }
 
+export interface RouterStreamMeta {
+  brand?: string;
+  mood?: string;
+  visualKind?: string;
+  providerId?: 'gemini' | 'claude' | 'openai';
+  model?: string;
+  failedOver?: boolean;
+  attempted?: Array<'gemini' | 'claude' | 'openai'>;
+}
+
+export interface RouterReferenceVisual {
+  url: string;
+  title: string;
+  source: string;
+  license?: string;
+  notice?: string;
+  width?: number;
+  height?: number;
+}
+
 export interface ParsedRouterEvent {
   delta?: string;
   error?: string;
   done?: boolean;
+  meta?: RouterStreamMeta;
+  visuals?: RouterReferenceVisual[];
 }
 
 export function resolveSupabaseUrl(raw?: string): string {
-  const value = (raw || '').trim();
-  const base = value || DEFAULT_SUPABASE_URL;
+  const base = (raw || '').trim();
+  if (!base) return '';
   return base
     .replace(/\/+$/, '')
     .replace(/\/functions\/v1\/ai-router$/i, '')
@@ -50,7 +71,8 @@ export function resolveSupabaseUrl(raw?: string): string {
 }
 
 export function getSupabaseAiRouterUrl(rawSupabaseUrl?: string): string {
-  return `${resolveSupabaseUrl(rawSupabaseUrl)}${SUPABASE_AI_ROUTER_PATH}`;
+  const base = resolveSupabaseUrl(rawSupabaseUrl);
+  return base ? `${base}${SUPABASE_AI_ROUTER_PATH}` : '';
 }
 
 export function getRuntimeSupabaseConfig(): {
@@ -81,13 +103,33 @@ export function buildSupabaseRouterHeaders(publishableKey: string): Record<strin
   };
 }
 
+export const FRIENDLY_TEMP_ERROR =
+  "I'm having a little trouble responding. Please try again in a moment. 😊";
+export const FRIENDLY_CONNECTION_ERROR =
+  "Your message couldn't be processed right now. Please try again.";
+export const FRIENDLY_IMAGE_ERROR =
+  "I couldn't analyze that image properly. Could you try uploading it again?";
+
 export function scrubRouterErrorText(raw: string): string {
-  return raw
+  const text = (raw || '').trim();
+  if (!text) return FRIENDLY_TEMP_ERROR;
+  if (
+    /api[_\s-]?key|unauthorized|authentication|permission|forbidden|billing|credit|quota|rate[_\s-]?limit|429|401|402|403|404|500|502|503|504|529|http\s*\d{3}|econn|enotfound|fetch failed|network|socket|timeout|timed out|supabase|pollinations|hugging\s*face|cloudflare|vertex|edge function|settings\s*>\s*secrets|could not respond right now|cloud is not responding|provider connection failed/i.test(
+      text,
+    )
+  ) {
+    if (/image|vision|analyze\s+that\s+image/i.test(text)) return FRIENDLY_IMAGE_ERROR;
+    if (/fetch failed|econn|enotfound|network|socket|reach|timeout|timed out/i.test(text)) {
+      return FRIENDLY_CONNECTION_ERROR;
+    }
+    return FRIENDLY_TEMP_ERROR;
+  }
+  return text
     .replace(/AIza[0-9A-Za-z\-_]+/g, '[redacted]')
     .replace(/sk-(?:ant-|proj-)?[0-9A-Za-z\-_]{10,}/g, '[redacted]')
     .replace(/sb_[a-z]+_[0-9A-Za-z\-_]+/g, '[redacted]')
     .replace(
-      /\b(openai|chatgpt|gpt-?\d[\w.\-]*|anthropic|claude[\w.\-]*|gemini[\w.\-]*|google\s*ai|vertex)\b/gi,
+      /\b(openai|chatgpt|gpt-?\d[\w.\-]*|anthropic|claude[\w.\-]*|gemini[\w.\-]*|google\s*ai|google|vertex|supabase|pollinations|hugging\s*face|huggingface|cloudflare|hf_token)\b/gi,
       'NEXORA AI',
     )
     .slice(0, 260);
@@ -102,6 +144,56 @@ export function extractTextFromRouterPayload(payload: unknown): ParsedRouterEven
   const obj = payload as Record<string, unknown>;
 
   if (obj.type === 'done') return { done: true };
+  if (obj.type === 'visuals' && Array.isArray(obj.items)) {
+    const validItems: RouterReferenceVisual[] = [];
+    for (const item of obj.items.slice(0, 3)) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Record<string, unknown>;
+      if (typeof r.url === 'string' && /^https:\/\//i.test(r.url.trim())) {
+        validItems.push({
+          url: r.url.trim(),
+          title: typeof r.title === 'string' && r.title.trim() ? r.title.trim().slice(0, 110) : 'Reference visual',
+          source: typeof r.source === 'string' && r.source.trim() ? r.source.trim().slice(0, 40) : 'Reference',
+          license: typeof r.license === 'string' ? r.license.trim().slice(0, 24) : undefined,
+          notice: typeof r.notice === 'string' ? r.notice.trim().slice(0, 180) : undefined,
+          width: typeof r.width === 'number' ? r.width : undefined,
+          height: typeof r.height === 'number' ? r.height : undefined,
+        });
+      }
+    }
+    if (validItems.length > 0) return { visuals: validItems };
+    return {};
+  }
+  if (obj.type === 'meta') {
+    if (typeof obj.brand === 'string' && obj.brand.trim()) {
+      const meta: RouterStreamMeta = { brand: obj.brand.trim() };
+      if (typeof obj.mood === 'string' && obj.mood.trim()) {
+        meta.mood = obj.mood.trim();
+      }
+      if (typeof obj.visualKind === 'string' && obj.visualKind.trim()) {
+        meta.visualKind = obj.visualKind.trim();
+      }
+      return { meta };
+    }
+    if (obj.providerId === 'gemini' || obj.providerId === 'claude' || obj.providerId === 'openai') {
+      const providerId: 'gemini' | 'claude' | 'openai' = obj.providerId;
+      const attempted: Array<'gemini' | 'claude' | 'openai'> = Array.isArray(obj.attempted)
+        ? obj.attempted.filter(
+            (id): id is 'gemini' | 'claude' | 'openai' =>
+              id === 'gemini' || id === 'claude' || id === 'openai',
+          )
+        : [providerId];
+      return {
+        meta: {
+          brand: 'NEXORA AI',
+          providerId,
+          model: typeof obj.model === 'string' ? obj.model : '',
+          failedOver: Boolean(obj.failedOver),
+          attempted,
+        },
+      };
+    }
+  }
   if (obj.type === 'error' || typeof obj.error === 'string') {
     const rawErr =
       typeof obj.error === 'string'
@@ -174,6 +266,8 @@ export interface SendSupabaseChatParams {
   responseStyle: 'balanced' | 'concise' | 'detailed';
   signal?: AbortSignal;
   onDelta: (chunk: string) => void;
+  onMeta?: (meta: RouterStreamMeta) => void;
+  onVisuals?: (items: RouterReferenceVisual[]) => void;
   config?: SupabaseRouterConfig;
   /** When true, falls back to local /api/chat if ai-router is unavailable before emitting text. */
   enableLocalFallback?: boolean;
@@ -221,7 +315,9 @@ function createTimeoutSignal(
 async function consumeStreamOrJson(
   response: Response,
   onDelta: (chunk: string) => void,
-): Promise<{ text: string; error: string | null }> {
+  onMeta?: (meta: RouterStreamMeta) => void,
+  onVisuals?: (items: RouterReferenceVisual[]) => void,
+): Promise<{ text: string; error: string | null; meta?: RouterStreamMeta }> {
   const contentType = (response.headers.get('content-type') || '').toLowerCase();
 
   if (contentType.includes('application/json')) {
@@ -232,7 +328,7 @@ async function consumeStreamOrJson(
       onDelta(parsed.delta);
       return { text: parsed.delta, error: null };
     }
-    return { text: '', error: 'NEXORA AI received an empty response from the server.' };
+    return { text: '', error: FRIENDLY_TEMP_ERROR };
   }
 
   if (contentType.includes('text/event-stream') && response.body) {
@@ -241,6 +337,7 @@ async function consumeStreamOrJson(
     let buffer = '';
     let accumulated = '';
     let streamError: string | null = null;
+    let streamMeta: RouterStreamMeta | undefined;
 
     const processLine = (rawLine: string) => {
       const line = rawLine.trim();
@@ -250,7 +347,12 @@ async function consumeStreamOrJson(
       try {
         const payload = JSON.parse(jsonText) as unknown;
         const parsed = extractTextFromRouterPayload(payload);
-        if (parsed.delta) {
+        if (parsed.visuals) {
+          onVisuals?.(parsed.visuals);
+        } else if (parsed.meta) {
+          streamMeta = parsed.meta;
+          onMeta?.(parsed.meta);
+        } else if (parsed.delta) {
           accumulated += parsed.delta;
           onDelta(parsed.delta);
         } else if (parsed.error) {
@@ -280,7 +382,7 @@ async function consumeStreamOrJson(
       }
     }
 
-    return { text: accumulated, error: streamError };
+    return { text: accumulated, error: streamError, meta: streamMeta };
   }
 
   const fallbackText = (await response.text()).trim();
@@ -288,7 +390,7 @@ async function consumeStreamOrJson(
     onDelta(fallbackText);
     return { text: fallbackText, error: null };
   }
-  return { text: '', error: 'NEXORA AI received an empty response.' };
+  return { text: '', error: FRIENDLY_TEMP_ERROR };
 }
 
 async function sendToLocalApiChat(
@@ -298,27 +400,66 @@ async function sendToLocalApiChat(
   if (params.supabaseAccessToken?.trim()) {
     headers.Authorization = `Bearer ${params.supabaseAccessToken.trim()}`;
   }
-  const response = await fetch('/api/chat', {
-    method: 'POST',
-    headers,
-    signal: params.signal,
-    body: JSON.stringify({
-      messages: params.messages,
-      userName: params.userName || '',
-      customInstructions: params.customInstructions || '',
-      responseStyle: params.responseStyle,
-      webSearchEnabled: Boolean(params.webSearchEnabled),
-      conversationId: params.conversationId || undefined,
-      memoryEnabled: params.memoryEnabled !== false,
-    }),
+  const bodyPayload = JSON.stringify({
+    messages: params.messages,
+    userName: params.userName || '',
+    customInstructions: params.customInstructions || '',
+    responseStyle: params.responseStyle,
+    webSearchEnabled: Boolean(params.webSearchEnabled),
+    conversationId: params.conversationId || undefined,
+    memoryEnabled: params.memoryEnabled !== false,
   });
 
-  if (!response.ok) {
-    const errJson = (await response.json().catch(() => ({}))) as { error?: string };
-    throw new Error(errJson.error || 'NEXORA AI could not respond right now.');
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (params.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    let emittedInAttempt = false;
+    try {
+      const response = await fetch('/api/chat', {
+        method: 'POST',
+        headers,
+        signal: params.signal,
+        body: bodyPayload,
+      });
+
+      if (!response.ok) {
+        const errJson = (await response.json().catch(() => ({}))) as { error?: string };
+        if (response.status >= 500 && attempt === 0 && !params.signal?.aborted) {
+          await new Promise((r) => setTimeout(r, 450));
+          continue;
+        }
+        throw new Error(errJson.error ? scrubRouterErrorText(errJson.error) : FRIENDLY_TEMP_ERROR);
+      }
+
+      const res = await consumeStreamOrJson(
+        response,
+        (chunk) => {
+          emittedInAttempt = true;
+          params.onDelta(chunk);
+        },
+        params.onMeta,
+        params.onVisuals,
+      );
+      if (res.error && !emittedInAttempt && attempt === 0 && !params.signal?.aborted) {
+        await new Promise((r) => setTimeout(r, 450));
+        continue;
+      }
+      return res.error ? { ...res, error: scrubRouterErrorText(res.error) } : res;
+    } catch (err) {
+      if (params.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        throw err;
+      }
+      if (!emittedInAttempt && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 450));
+        continue;
+      }
+      const raw = err instanceof Error ? err.message : '';
+      throw new Error(raw ? scrubRouterErrorText(raw) : FRIENDLY_CONNECTION_ERROR);
+    }
   }
 
-  return consumeStreamOrJson(response, params.onDelta);
+  return { text: '', error: FRIENDLY_TEMP_ERROR };
 }
 
 export async function sendChatToSupabaseRouter(
@@ -330,12 +471,25 @@ export async function sendChatToSupabaseRouter(
   const routerUrl = getSupabaseAiRouterUrl(supabaseUrl);
   const allowFallback = Boolean(params.enableLocalFallback);
 
-  if (!publishableKey) {
+  if (!supabaseUrl || !publishableKey) {
     if (allowFallback) {
+      if (typeof console !== 'undefined') {
+        const missing = [
+          !supabaseUrl ? 'VITE_SUPABASE_URL' : '',
+          !publishableKey ? 'VITE_SUPABASE_PUBLISHABLE_KEY' : '',
+        ].filter(Boolean);
+        console.warn(
+          `[NEXORA Router] Explicit Supabase configuration missing (${missing.join(', ')}); routing via local /api/chat.`,
+        );
+      }
       return sendToLocalApiChat(params);
     }
+    const missing = [
+      !supabaseUrl ? 'VITE_SUPABASE_URL' : '',
+      !publishableKey ? 'VITE_SUPABASE_PUBLISHABLE_KEY' : '',
+    ].filter(Boolean);
     throw new Error(
-      'Supabase publishable key is not configured. Set VITE_SUPABASE_PUBLISHABLE_KEY in your environment variables to connect to the ai-router Edge Function.',
+      `Supabase configuration is missing (${missing.join(', ')}). Set ${missing.join(' and ')} explicitly in your environment variables.`,
     );
   }
 
@@ -400,20 +554,12 @@ export async function sendChatToSupabaseRouter(
       }
 
       if (response.status === 401 || response.status === 403) {
-        throw new Error(
-          message
-            ? `NEXORA AI authentication error: ${scrubRouterErrorText(message)}`
-            : 'Supabase rejected the request (401/403). Verify VITE_SUPABASE_PUBLISHABLE_KEY matches your Supabase project.',
-        );
+        throw new Error(FRIENDLY_TEMP_ERROR);
       }
-      throw new Error(
-        message
-          ? scrubRouterErrorText(message)
-          : `NEXORA AI could not respond right now (HTTP ${response.status}).`,
-      );
+      throw new Error(message ? scrubRouterErrorText(message) : FRIENDLY_TEMP_ERROR);
     }
 
-    const result = await consumeStreamOrJson(response, wrappedOnDelta);
+    const result = await consumeStreamOrJson(response, wrappedOnDelta, params.onMeta, params.onVisuals);
     if (result.error && !emittedAny && allowFallback && !params.signal?.aborted) {
       supabaseCooldownUntilMs = Date.now() + SUPABASE_COOLDOWN_MS;
       return sendToLocalApiChat(params);
@@ -432,7 +578,7 @@ export async function sendChatToSupabaseRouter(
       return sendToLocalApiChat(params);
     }
     if (didTimeout()) {
-      throw new Error('NEXORA AI response timed out. Please try again.');
+      throw new Error(FRIENDLY_CONNECTION_ERROR);
     }
     throw err;
   } finally {

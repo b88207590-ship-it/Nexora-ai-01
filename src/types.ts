@@ -7,8 +7,49 @@ export interface Attachment {
   size: number;
   /** Base64 payload without data URL prefix (kept in-session / guest only, never stored in Firestore). */
   data: string;
-  /** Object or data URL used strictly for inline image preview. */
+  /** Object or data URL used strictly for inline image/video preview. */
   previewUrl?: string;
+  /** Raw File reference retained in-session for large binary video uploads (never persisted). */
+  rawFile?: File;
+}
+
+export interface VideoEditJobPayload {
+  jobId: string;
+  uploadId: string;
+  originalName: string;
+  status: 'uploading' | 'planning' | 'queued' | 'processing' | 'completed' | 'failed';
+  progress: number;
+  plannerUsed?: string;
+  plannerLabel?: string;
+  plannerNote?: string;
+  planTitle?: string;
+  planExplanation?: string;
+  operations?: string[];
+  outputSizeBytes?: number;
+  downloadUrl?: string;
+  previewUrl?: string;
+  error?: string;
+}
+
+export type SelectedAiProvider = 'auto' | 'gemini' | 'claude' | 'openai';
+
+export interface MultiBrainMessageMeta {
+  mode: 'single' | 'routed' | 'multi_brain';
+  route: string;
+  primaryProvider: 'nexora' | 'claude' | 'openai' | 'gemini';
+  synthesized: boolean;
+  fanOutSkippedReason?: string;
+  synthesizerProvider?: 'claude' | 'openai' | 'gemini';
+  contributors: Array<{
+    providerId: 'claude' | 'openai' | 'gemini';
+    label: string;
+    status: 'ok' | 'unconfigured' | 'disabled' | 'failed';
+    latencyMs: number;
+    preview?: string;
+    error?: string;
+  }>;
+  totalLatencyMs: number;
+  estimatedCostUsd: number;
 }
 
 export type ImageAspectRatio = '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
@@ -38,6 +79,12 @@ export interface GeneratedImagePayload {
   height?: number;
   model?: string;
   provider?: string;
+  source?: string | null;
+  license?: string | null;
+  photoUrl?: string | null;
+  fallbackFrom?: string | null;
+  fallbackNotice?: string | null;
+  isReferenceFallback?: boolean;
 }
 
 export interface SpeechLanguageOption {
@@ -55,6 +102,16 @@ export const SPEECH_LANGUAGES: SpeechLanguageOption[] = [
   { code: 'kn-IN', label: 'Kannada (ಕನ್ನಡ)', shortLabel: 'ಕ' },
 ];
 
+export interface ReferenceVisualPayload {
+  url: string;
+  title: string;
+  source: string;
+  license?: string;
+  notice?: string;
+  width?: number;
+  height?: number;
+}
+
 export interface ChatMessage {
   id: string;
   conversationId: string;
@@ -65,6 +122,10 @@ export interface ChatMessage {
   generatedImage?: GeneratedImagePayload;
   isGeneratingImage?: boolean;
   imagePrompt?: string;
+  videoEditJob?: VideoEditJobPayload;
+  multiBrainMeta?: MultiBrainMessageMeta;
+  referenceVisuals?: ReferenceVisualPayload[];
+  responseMood?: string;
   isStreaming?: boolean;
   error?: string;
 }

@@ -76,6 +76,158 @@ export async function fetchRecentGmailMessages(
   return details.filter((d): d is GmailSummary => d !== null);
 }
 
+export interface GmailMessageDetail extends GmailSummary {
+  threadId?: string;
+  labelIds?: string[];
+}
+
+function sanitizeEmailHeader(value: string): string {
+  return (value || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 400);
+}
+
+function encodeBase64UrlUtf8(raw: string): string {
+  const bytes = new TextEncoder().encode(raw);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export function buildRfc2822EmailRaw(params: {
+  to: string;
+  subject: string;
+  body: string;
+  inReplyTo?: string;
+}): string {
+  const to = sanitizeEmailHeader(params.to);
+  const subject = sanitizeEmailHeader(params.subject || '(No subject)');
+  const lines = [
+    `To: ${to}`,
+    `Subject: ${subject}`,
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset="UTF-8"',
+  ];
+  if (params.inReplyTo) {
+    const cleanReply = sanitizeEmailHeader(params.inReplyTo);
+    if (cleanReply) {
+      lines.push(`In-Reply-To: ${cleanReply}`);
+      lines.push(`References: ${cleanReply}`);
+    }
+  }
+  lines.push('', (params.body || '').trim());
+  return encodeBase64UrlUtf8(lines.join('\r\n'));
+}
+
+export async function searchGmailMessages(
+  accessToken: string,
+  query: string,
+  maxResults = 8,
+): Promise<GmailMessageDetail[]> {
+  const qParam = query.trim() ? `&q=${encodeURIComponent(query.trim())}` : '&labelIds=INBOX';
+  const listRes = await fetch(
+    `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${encodeURIComponent(String(maxResults))}${qParam}`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    },
+  );
+  assertAuthorized(listRes, 'Gmail');
+
+  const listJson = (await listRes.json()) as { messages?: Array<{ id: string; threadId?: string }> };
+  const items = (listJson.messages || []).slice(0, maxResults);
+  if (items.length === 0) return [];
+
+  const details: Array<GmailMessageDetail | null> = await Promise.all(
+    items.map(async (item): Promise<GmailMessageDetail | null> => {
+      const msgRes = await fetch(
+        `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(item.id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date&metadataHeaders=Message-ID`,
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+      );
+      if (!msgRes.ok) return null;
+      const msgJson = (await msgRes.json()) as {
+        id: string;
+        threadId?: string;
+        labelIds?: string[];
+        snippet?: string;
+        payload?: { headers?: Array<{ name?: string; value?: string }> };
+      };
+      const headers = msgJson.payload?.headers;
+      return {
+        id: msgJson.id,
+        threadId: msgJson.threadId,
+        labelIds: msgJson.labelIds || [],
+        subject: getHeader(headers, 'Subject') || '(No subject)',
+        from: getHeader(headers, 'From') || 'Unknown sender',
+        date: getHeader(headers, 'Date') || '',
+        snippet: msgJson.snippet || '',
+      };
+    }),
+  );
+  return details.filter((d): d is GmailMessageDetail => d !== null);
+}
+
+export async function createGmailDraft(
+  accessToken: string,
+  params: { to: string; subject: string; body: string; threadId?: string; inReplyTo?: string },
+): Promise<{ id: string }> {
+  const raw = buildRfc2822EmailRaw(params);
+  const res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/drafts', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      message: {
+        raw,
+        ...(params.threadId ? { threadId: params.threadId } : {}),
+      },
+    }),
+  });
+  assertAuthorized(res, 'Gmail');
+  return (await res.json()) as { id: string };
+}
+
+export async function sendGmailMessage(
+  accessToken: string,
+  params: { to: string; subject: string; body: string; threadId?: string; inReplyTo?: string },
+): Promise<{ id: string; threadId?: string }> {
+  const raw = buildRfc2822EmailRaw(params);
+  const res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      raw,
+      ...(params.threadId ? { threadId: params.threadId } : {}),
+    }),
+  });
+  assertAuthorized(res, 'Gmail');
+  return (await res.json()) as { id: string; threadId?: string };
+}
+
+export async function modifyGmailMessageLabels(
+  accessToken: string,
+  messageId: string,
+  addLabelIds: string[],
+  removeLabelIds: string[],
+): Promise<void> {
+  const res = await fetch(
+    `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}/modify`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ addLabelIds, removeLabelIds }),
+    },
+  );
+  assertAuthorized(res, 'Gmail');
+}
+
 export async function fetchUpcomingCalendarEvents(
   accessToken: string,
   maxResults = 6,

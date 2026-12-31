@@ -5,6 +5,7 @@ import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
+import android.net.Uri
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -49,6 +50,51 @@ class NexoraAccessibilityService : AccessibilityService() {
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         startActivity(launchIntent)
         return true
+    }
+
+    /**
+     * Opens Google Play Store search for an app so the user can review and tap Install.
+     * Never silently installs apps or bypasses Play Store protections.
+     */
+    fun openPlayStoreSearch(appName: String): Boolean {
+        val clean = appName.trim()
+        if (clean.isEmpty()) return false
+        val encoded = Uri.encode(clean)
+        val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=$encoded&c=apps"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching {
+            startActivity(marketIntent)
+            true
+        }.getOrElse {
+            val webIntent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://play.google.com/store/search?q=$encoded&c=apps"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching {
+                startActivity(webIntent)
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    /**
+     * Opens WhatsApp with a pre-filled draft message so the user always approves and taps Send.
+     * Never bypasses WhatsApp confirmation or automates blind message sending.
+     */
+    fun openWhatsAppDraft(messageText: String, phoneDigitsOnly: String? = null): Boolean {
+        val encodedText = Uri.encode(messageText.trim())
+        val digits = phoneDigitsOnly?.filter { it.isDigit() }.orEmpty()
+        val url = if (digits.isNotEmpty()) {
+            "https://api.whatsapp.com/send?phone=$digits&text=$encodedText"
+        } else {
+            "https://api.whatsapp.com/send?text=$encodedText"
+        }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching {
+            startActivity(intent)
+            true
+        }.getOrDefault(false)
     }
 
     fun performGoBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)

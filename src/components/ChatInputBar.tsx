@@ -10,6 +10,7 @@ import {
   AudioLines,
   Camera,
   FileText,
+  Film,
   Globe,
   Image as ImageIcon,
   Mic,
@@ -60,8 +61,10 @@ const FINALIZE_TIMEOUT_MS = 850;
 const SPEECH_RMS_THRESHOLD = 0.015;
 
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
 const ALLOWED_DOCS =
   'image/png,image/jpeg,image/webp,image/gif,application/pdf,text/plain,text/markdown,text/csv,application/json';
+const ALLOWED_VIDEO = 'video/mp4,video/webm,video/quicktime,video/x-m4v';
 
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -95,6 +98,7 @@ export function ChatInputBar({
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -219,6 +223,24 @@ export function ChatInputBar({
 
     const prepared: Attachment[] = [];
     for (const file of files.slice(0, remaining)) {
+      const isVideo = file.type.startsWith('video/') || /\.(mp4|mov|webm|m4v)$/i.test(file.name);
+      if (isVideo) {
+        if (file.size > MAX_VIDEO_BYTES) {
+          onAttachmentError?.(`"${file.name}" exceeds the 50 MB video limit.`);
+          continue;
+        }
+        const safeMime = file.type && file.type.startsWith('video/') ? file.type : 'video/mp4';
+        prepared.push({
+          id: createSafeId('att'),
+          name: file.name || 'video.mp4',
+          mimeType: safeMime,
+          size: file.size,
+          data: '',
+          previewUrl: URL.createObjectURL(file),
+          rawFile: file,
+        });
+        continue;
+      }
       if (file.size > MAX_ATTACHMENT_BYTES) {
         onAttachmentError?.(`"${file.name}" exceeds the 5 MB limit.`);
         continue;
@@ -635,7 +657,9 @@ export function ChatInputBar({
                 key={att.id}
                 className="nexora-glass-pill flex items-center gap-2 rounded-2xl pl-2 pr-1.5 py-1.5 text-xs text-[#F1DDE0]"
               >
-                {att.previewUrl ? (
+                {att.mimeType.startsWith('video/') ? (
+                  <Film className="h-4 w-4 text-[#D28B96] shrink-0" />
+                ) : att.previewUrl ? (
                   <img
                     src={att.previewUrl}
                     alt={att.name}
@@ -689,6 +713,15 @@ export function ChatInputBar({
           tabIndex={-1}
           aria-hidden="true"
         />
+        <input
+          ref={videoInputRef}
+          type="file"
+          accept={ALLOWED_VIDEO}
+          onChange={handleFilesSelected}
+          className="hidden"
+          tabIndex={-1}
+          aria-hidden="true"
+        />
 
         {/* Exact single-row composer: [ + ] [ Reply to NEXORA AI   MIC ] [ LIVE ] */}
         <form
@@ -728,6 +761,15 @@ export function ChatInputBar({
                 >
                   <ImageIcon className="h-4.5 w-4.5 text-[#D28B96] shrink-0" />
                   <span>Photos & Gallery</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => videoInputRef.current?.click()}
+                  className="flex min-h-[42px] w-full items-center gap-3 rounded-xl px-3 text-left text-sm font-medium text-[#F1DDE0] hover:bg-[#702B40]/55 transition-colors"
+                >
+                  <Film className="h-4.5 w-4.5 text-[#D28B96] shrink-0" />
+                  <span>Edit Video (MP4/MOV)</span>
                 </button>
                 <button
                   type="button"

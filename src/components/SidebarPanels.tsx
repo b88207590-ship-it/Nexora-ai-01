@@ -1,14 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  Brain,
   Calendar,
-  Check,
   CheckSquare,
-  Copy,
   FileSpreadsheet,
   FileText,
   FolderOpen,
-  LogOut,
   Mail,
   Plug,
   RefreshCw,
@@ -17,7 +15,6 @@ import {
   Users,
 } from 'lucide-react';
 import {
-  VOICE_OPTIONS,
   type ConfirmDialogState,
   type McpProbeState,
   type McpServerConfig,
@@ -27,15 +24,12 @@ import {
   type WorkspacePluginView,
 } from '../types';
 import { validateMcpUrl } from '../utils/chatUtils';
-import {
-  getSupabaseAuthProviders,
-  signOutSupabaseAccount,
-  type SupabaseSessionUser,
-} from '../lib/supabaseSession';
-import { AccountCloudSections } from './AccountCloudSections';
-import { GoogleSignInButton } from './GoogleSignInButton';
+import { AdaptiveToneCard } from './AdaptiveToneCard';
+import { LearningBrainDashboard } from './LearningBrainDashboard';
 import { ProviderSettingsPanel } from './ProviderSettingsPanel';
+import { PWAInstallButton } from './PWAInstallButton';
 import { SkySettingsSection } from './SkySettingsSection';
+import { learningFetch } from '../lib/learningClient';
 
 const PLUGIN_ICONS: Record<WorkspacePluginId, typeof Mail> = {
   gmail: Mail,
@@ -347,210 +341,6 @@ export function McpPanel({
   );
 }
 
-interface AccountPanelProps {
-  user: User | null;
-  authNotice: string | null;
-  isSigningIn: boolean;
-  onSignIn: () => void;
-  onSignOut: () => void;
-  supabaseUser: SupabaseSessionUser | null;
-  supabaseAccessToken: string | null;
-  onSupabaseSessionChange: (user: SupabaseSessionUser | null, accessToken: string | null) => void;
-}
-
-export function AccountPanel({
-  user,
-  authNotice,
-  isSigningIn,
-  onSignOut,
-  supabaseUser,
-  supabaseAccessToken,
-  onSupabaseSessionChange,
-}: AccountPanelProps) {
-  const [googleEnabled, setGoogleEnabled] = useState<boolean | null>(null);
-  const [googleNotice, setGoogleNotice] = useState<string | null>(null);
-  const [checkingGoogle, setCheckingGoogle] = useState(false);
-  const [copiedRedirect, setCopiedRedirect] = useState(false);
-  const [redirectingGoogle, setRedirectingGoogle] = useState(false);
-
-  const callbackUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/api/supabase/auth/callback`
-      : '/api/supabase/auth/callback';
-
-  const checkGoogleProvider = async (showStatus = false) => {
-    setCheckingGoogle(true);
-    try {
-      const status = await getSupabaseAuthProviders();
-      setGoogleEnabled(status.googleEnabled);
-      if (showStatus) {
-        setGoogleNotice(
-          status.googleEnabled
-            ? 'Google sign-in is now ready! Tap "Sign in with Google" above.'
-            : 'Google sign-in is still turned OFF in your cloud dashboard (Authentication → Providers → Google).',
-        );
-      }
-      return status.googleEnabled;
-    } finally {
-      setCheckingGoogle(false);
-    }
-  };
-
-  useEffect(() => {
-    let active = true;
-    void getSupabaseAuthProviders().then((status) => {
-      if (!active) return;
-      setGoogleEnabled(status.googleEnabled);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const handleSupabaseGoogleSignIn = async () => {
-    setGoogleNotice(null);
-    const enabled = googleEnabled ?? (await checkGoogleProvider(false));
-    if (!enabled) {
-      setGoogleNotice(
-        'Google sign-in is turned OFF in your cloud project (Authentication → Providers → Google). Turn it ON with the Redirect URL below, or use Email & Password right now.',
-      );
-      return;
-    }
-    setRedirectingGoogle(true);
-    window.location.assign('/api/supabase/auth/oauth/google');
-  };
-
-  const handleCopyRedirectUrl = () => {
-    void navigator.clipboard?.writeText(callbackUrl).then(() => {
-      setCopiedRedirect(true);
-      window.setTimeout(() => setCopiedRedirect(false), 1800);
-    });
-  };
-
-  const handleUnifiedSignOut = async () => {
-    if (supabaseUser) {
-      await signOutSupabaseAccount(supabaseAccessToken);
-      onSupabaseSessionChange(null, null);
-    }
-    if (user) {
-      onSignOut();
-    }
-  };
-
-  const activeName =
-    supabaseUser?.displayName ||
-    user?.displayName ||
-    supabaseUser?.email?.split('@')[0] ||
-    'NEXORA Member';
-  const activeEmail = supabaseUser?.email || user?.email || '';
-  const activeAvatar = supabaseUser?.avatarUrl || user?.photoURL || null;
-  const isSignedInAny = Boolean(supabaseUser || user);
-
-  return (
-    <div className="space-y-5">
-      {isSignedInAny ? (
-        <>
-          <div className="nexora-glass-card flex items-center gap-3.5 rounded-2xl p-4">
-            {activeAvatar ? (
-              <img
-                src={activeAvatar}
-                alt={activeName}
-                referrerPolicy="no-referrer"
-                className="h-11 w-11 rounded-full object-cover border border-[#D28B96]/55 shrink-0"
-              />
-            ) : (
-              <div className="nexora-accent-button flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-sm font-bold">
-                {(activeName || activeEmail || 'N').charAt(0).toUpperCase()}
-              </div>
-            )}
-            <div className="min-w-0">
-              <p className="truncate text-sm font-semibold text-[#F1DDE0]">{activeName}</p>
-              <p className="truncate text-xs text-[#D28B96]">{activeEmail}</p>
-            </div>
-          </div>
-
-          <p className="text-xs leading-relaxed text-[#D28B96]/85">
-            Your NEXORA AI conversations, memories, knowledge, and generated image history are synced privately to your cloud account.
-          </p>
-
-          <button
-            type="button"
-            onClick={() => void handleUnifiedSignOut()}
-            className="nexora-glass-pill flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full text-sm font-medium text-[#F1DDE0] hover:border-[#D28B96]/65 transition-colors"
-          >
-            <LogOut className="h-4 w-4 text-[#D28B96]" />
-            <span>Sign out</span>
-          </button>
-        </>
-      ) : (
-        <>
-          <div className="nexora-glass-card rounded-2xl p-4">
-            <p className="text-sm font-semibold text-[#F1DDE0]">Guest mode</p>
-            <p className="mt-1.5 text-xs leading-relaxed text-[#F1DDE0]/80">
-              Conversations are currently stored on this device. Sign in to sync your chats, memories, and login history to your cloud account.
-            </p>
-          </div>
-          <GoogleSignInButton
-            onClick={() => void handleSupabaseGoogleSignIn()}
-            disabled={isSigningIn || redirectingGoogle || checkingGoogle}
-            label={
-              redirectingGoogle
-                ? 'Redirecting to Google…'
-                : checkingGoogle
-                  ? 'Checking Google sign-in…'
-                  : 'Sign in with Google'
-            }
-            className="w-full"
-          />
-          {googleNotice && (
-            <div className="nexora-glass-card rounded-2xl p-3 space-y-2 text-[11px] text-[#D28B96]">
-              <p className="leading-relaxed">{googleNotice}</p>
-              {googleEnabled === false && (
-                <div className="space-y-1.5">
-                  <div className="flex items-center gap-1.5 rounded-xl border border-[#702B40]/60 bg-[#1D1015]/60 px-2.5 py-1.5">
-                    <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-[#F1DDE0]/90">
-                      {callbackUrl}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleCopyRedirectUrl}
-                      aria-label="Copy redirect URL"
-                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-[#D28B96] hover:bg-[#702B40]/50 hover:text-[#F1DDE0]"
-                    >
-                      {copiedRedirect ? (
-                        <Check className="h-3.5 w-3.5 text-[#F1DDE0]" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void checkGoogleProvider(true)}
-                    disabled={checkingGoogle}
-                    className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-[#F1DDE0] hover:underline disabled:opacity-50"
-                  >
-                    <RefreshCw className={`h-3 w-3 ${checkingGoogle ? 'animate-spin' : ''}`} />
-                    <span>{checkingGoogle ? 'Checking…' : 'Recheck Google sign-in'}</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-        </>
-      )}
-
-      {authNotice && <p className="text-xs leading-relaxed text-[#D28B96]">{authNotice}</p>}
-
-      <AccountCloudSections
-        supabaseUser={supabaseUser}
-        supabaseAccessToken={supabaseAccessToken}
-        onSupabaseSessionChange={onSupabaseSessionChange}
-      />
-    </div>
-  );
-}
-
 interface SettingsPanelProps {
   preferences: UserPreferences;
   user?: User | null;
@@ -574,6 +364,22 @@ export function SettingsPanel({
 }: SettingsPanelProps) {
   const [draft, setDraft] = useState<UserPreferences>(preferences);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [isOwner, setIsOwner] = useState(false);
+  const [learningOpen, setLearningOpen] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void learningFetch<{ isOwner: boolean }>('/owner/access', { supabaseAccessToken })
+      .then((res) => {
+        if (active) setIsOwner(Boolean(res.isOwner));
+      })
+      .catch(() => {
+        if (active) setIsOwner(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [supabaseAccessToken, user]);
 
   const handleSave = (e: FormEvent) => {
     e.preventDefault();
@@ -633,26 +439,6 @@ export function SettingsPanel({
       </div>
 
       <div className="space-y-1.5">
-        <label className="block text-xs font-medium text-[#D28B96]" htmlFor="settings-voice">
-          Voice style
-        </label>
-        <select
-          id="settings-voice"
-          value={draft.voiceName}
-          onChange={(e) =>
-            setDraft({ ...draft, voiceName: e.target.value as UserPreferences['voiceName'] })
-          }
-          className="nexora-input w-full rounded-2xl px-3.5 py-2.5 text-sm"
-        >
-          {VOICE_OPTIONS.map((v) => (
-            <option key={v.id} value={v.id} className="nexora-select-option">
-              {v.label} — {v.tone}
-            </option>
-          ))}
-        </select>
-      </div>
-
-      <div className="space-y-1.5">
         <label className="block text-xs font-medium text-[#D28B96]" htmlFor="settings-instructions">
           Personal instructions
         </label>
@@ -703,47 +489,44 @@ export function SettingsPanel({
 
     </form>
 
-      <div className="border-t border-[#D28B96]/20 pt-5">
+      <div className="border-t border-[#D28B96]/20 pt-5 space-y-4">
+        <AdaptiveToneCard supabaseAccessToken={supabaseAccessToken} />
+        <PWAInstallButton />
         <SkySettingsSection
           supabaseAccessToken={supabaseAccessToken}
           onOpenSkyWorkspace={onOpenSkyWorkspace}
         />
+        {isOwner && (
+          <button
+            type="button"
+            onClick={() => setLearningOpen(true)}
+            className="nexora-glass-card flex min-h-[44px] w-full items-center justify-between gap-3 rounded-2xl px-4 text-left text-xs font-semibold text-[#F1DDE0] transition-colors hover:border-[#A64C61]"
+          >
+            <span className="flex items-center gap-2.5">
+              <Brain className="h-4 w-4 text-[#D28B96]" />
+              <span>Learning Brain &amp; Approvals</span>
+            </span>
+            <span className="text-[11px] font-normal text-[#D28B96]">Owner</span>
+          </button>
+        )}
       </div>
 
       <ProviderSettingsPanel user={user} />
+
+      {learningOpen && isOwner && (
+        <LearningBrainDashboard
+          supabaseAccessToken={supabaseAccessToken}
+          onClose={() => setLearningOpen(false)}
+        />
+      )}
     </div>
   );
 }
 
-interface CapabilityItem {
-  id: string;
-  label: string;
-  status: 'working' | 'requires_billing' | 'needs_key';
-  detail: string;
-}
-
 export function AboutPanel() {
-  const [items, setItems] = useState<CapabilityItem[] | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  const checkCapabilities = async () => {
-    setLoading(true);
-    try {
-      const res = await fetch('/api/capabilities');
-      const json = (await res.json()) as { features?: CapabilityItem[] };
-      if (Array.isArray(json.features)) {
-        setItems(json.features);
-      }
-    } catch {
-      setItems([]);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   return (
     <div className="space-y-4">
-      <div className="nexora-glass-card rounded-2xl p-4 space-y-2">
+      <div className="nexora-glass-card rounded-2xl p-4 space-y-2.5">
         <h3
           className="text-sm font-semibold tracking-[0.12em] text-[#F1DDE0]"
           style={{ fontFamily: 'var(--font-display)' }}
@@ -751,56 +534,21 @@ export function AboutPanel() {
           NEXORA AI
         </h3>
         <p className="text-xs leading-relaxed text-[#D28B96]">
-          Multimodal AI assistant combining conversational intelligence, in-chat image discovery
-          &amp; generation, live weather, live news, market intelligence, web search, and real-time
-          voice.
+          Your unified personal AI assistant for intelligent conversations, permanent long-term
+          memory, historical chat recall, image discovery &amp; generation, video editing, live
+          weather, world &amp; Telugu news, market updates, web search, and real-time voice.
         </p>
       </div>
 
-      <div className="space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold tracking-wide text-[#D28B96]">
-            Feature Status
-          </span>
-          <button
-            type="button"
-            onClick={() => void checkCapabilities()}
-            disabled={loading}
-            className="text-xs font-medium text-[#F1DDE0] hover:underline disabled:opacity-50"
-          >
-            {loading ? 'Checking…' : items ? 'Recheck' : 'Check live status'}
-          </button>
-        </div>
-
-        {items && (
-          <div className="space-y-2">
-            {items.map((item) => {
-              const badge =
-                item.status === 'working'
-                  ? 'Working'
-                  : item.status === 'requires_billing'
-                    ? 'Billing Required'
-                    : 'Key Required';
-              return (
-                <div key={item.id} className="nexora-glass-card rounded-xl p-3 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-[#F1DDE0]">{item.label}</span>
-                    <span
-                      className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-                        item.status === 'working'
-                          ? 'border-[#D28B96]/50 bg-[#702B40]/65 text-[#F1DDE0]'
-                          : 'border-[#A64C61]/55 bg-[#1D1015]/70 text-[#D28B96]'
-                      }`}
-                    >
-                      {badge}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-[#D28B96]/85">{item.detail}</p>
-                </div>
-              );
-            })}
-          </div>
-        )}
+      <div className="nexora-glass-card rounded-2xl p-4 space-y-2">
+        <h4 className="text-xs font-semibold tracking-wide text-[#F1DDE0]">
+          Privacy &amp; Memory
+        </h4>
+        <p className="text-[11px] leading-relaxed text-[#D28B96]/90">
+          Your memories, projects, and imported chat history stay private to your account and are
+          automatically recalled across conversations when relevant. Sensitive keys and passwords
+          are automatically redacted before saving.
+        </p>
       </div>
     </div>
   );

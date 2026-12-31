@@ -228,7 +228,7 @@ export function extractHeuristicMemories(
     push('long_term', 'instruction', safeUser, 9, 0.92);
   }
 
-  // 3. Language & style preferences (English + Telugu)
+  // 3. Language, style & design preferences (English + Telugu)
   const prefPatterns = [
     /\b(?:i prefer|always reply in|respond in|speak in|use telugu|use english|use hindi|keep responses? (?:short|concise|detailed))\b/i,
     /(తెలుగులో చెప్పు|తెలుగులో మాట్లాడు|షార్ట్ గా చెప్పు|వివరంగా చెప్పు|నాకు .* ఇష్టం)/,
@@ -248,31 +248,72 @@ export function extractHeuristicMemories(
     }
   }
 
-  // 4. Ongoing projects, tech stack & API decisions
+  // 3b. Design settings & UI branding preferences
   if (
-    /\b(?:my project|i am building|i'm building|we are building|we decided|i decided|using supabase|using postgres|using react|using python|using node|api endpoint|database schema|nexora ai)\b/i.test(
+    /\b(?:color palette|colour palette|dark mode|light mode|glassmorphism|theme|font|branding|palette|#[0-9a-f]{6})\b/i.test(
+      safeUser,
+    )
+  ) {
+    push('long_term', 'design_setting', safeUser, 7, 0.82);
+  }
+
+  // 4. Ongoing projects, tech stack, relationships & API decisions
+  if (
+    /\b(?:my project|i am building|i'm building|we are building|we decided|i decided|using supabase|using postgres|using react|using python|using node|api endpoint|database schema|nexora ai|nexora sky|pgvector|rls|firebase|migration)\b/i.test(
       safeUser,
     )
   ) {
     const isDecision = /\b(?:decided|switch to|use instead|do not use|don't use)\b/i.test(safeUser);
+    const isTechConfig = /\b(?:api endpoint|database schema|pgvector|rls|migration|env var|endpoint|table|port\s+\d+)\b/i.test(safeUser);
+    const category = isDecision ? 'decision' : isTechConfig ? 'tech_config' : 'project';
     push(
       isDecision ? 'episodic' : 'long_term',
-      isDecision ? 'decision' : 'project',
+      category,
       safeUser,
-      isDecision ? 8 : 7,
-      0.82,
+      isDecision || isTechConfig ? 8 : 7,
+      0.84,
       null,
       isDecision ? nowIso : null,
     );
   }
 
+  // 4b. Feature requests
+  if (
+    /\b(?:add feature|new feature|please add|upgrade my|transform into|implement|i want .* feature|support for)\b/i.test(
+      safeUser,
+    ) &&
+    safeUser.length >= 16
+  ) {
+    push('episodic', 'feature_request', safeUser, 7, 0.78, null, nowIso);
+  }
+
+  // 4c. Corrections & explicit change requests
+  if (
+    /\b(?:don't show|do not show|never display|should not|change from|replace .* with|stop showing|fix the|actually i meant|correction:|instead of)\b/i.test(
+      safeUser,
+    ) &&
+    safeUser.length >= 16
+  ) {
+    push('long_term', 'correction', safeUser, 8, 0.83, null, nowIso);
+  }
+
+  // 4d. Project relationships / architecture links
+  if (
+    /\b(?:connected to|integrates with|depends on|part of|linked to|powered by|synced with|belongs to)\b/i.test(
+      safeUser,
+    ) &&
+    safeUser.length >= 16
+  ) {
+    push('long_term', 'relationship', safeUser, 7, 0.79);
+  }
+
   // 5. Goals & personal plans
-  if (/\b(?:my goal is|i want to learn|i'm working on|i plan to|i'm preparing for|daily workout|fitness goal|weight loss goal)\b/i.test(safeUser)) {
+  if (/\b(?:my goal is|i want to learn|i'm working on|i plan to|i'm preparing for|daily workout|fitness goal|weight loss goal|future plan)\b/i.test(safeUser)) {
     push('long_term', 'goal', safeUser, 8, 0.85);
   }
 
   // 6. Unfinished tasks / reminders / todos
-  if (/\b(?:todo|to-do|unfinished|still need to|pending task|later i need to|remind me|next step is)\b/i.test(safeUser)) {
+  if (/\b(?:todo|to-do|unfinished|still need to|pending task|later i need to|remind me|next step is|yet to)\b/i.test(safeUser)) {
     push('episodic', 'task', safeUser, 7, 0.82, null, nowIso);
   }
 

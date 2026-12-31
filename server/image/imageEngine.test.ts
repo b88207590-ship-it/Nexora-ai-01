@@ -60,7 +60,8 @@ describe('classifyImageError', () => {
     assert.equal(err.kind, 'quota_zero');
     assert.equal(err.retryable, false);
     assert.equal(err.needsPaidKey, true);
-    assert.ok(err.message.includes('billing-enabled'));
+    assert.equal(/billing-enabled|Settings > Secrets/i.test(err.message), false);
+    assert.match(err.message, /unable to create/i);
   });
 
   it('distinguishes auth, model 404, safety, timeout, and temporary rate limits', () => {

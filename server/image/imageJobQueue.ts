@@ -28,6 +28,8 @@ export interface ImageJobResultItem {
   queryUsed?: string | null;
   storedId?: string | null;
   imageUrl?: string | null;
+  fallbackFrom?: string | null;
+  fallbackNotice?: string | null;
 }
 
 export interface ImageJobRecord {
@@ -63,6 +65,8 @@ export interface ImageJobRecord {
     queryUsed?: string | null;
     imageUrl?: string | null;
     storedId?: string | null;
+    fallbackFrom?: string | null;
+    fallbackNotice?: string | null;
   } | null;
   error_code: string | null;
   error_message: string | null;
@@ -266,5 +270,7 @@ export function buildJobResultFromProvider(params: {
     queryUsed: first.queryUsed || null,
     imageUrl: first.imageUrl || null,
     storedId: first.storedId || null,
+    fallbackFrom: first.fallbackFrom || null,
+    fallbackNotice: first.fallbackNotice || null,
   };
 }

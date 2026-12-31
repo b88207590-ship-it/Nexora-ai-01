@@ -120,4 +120,28 @@ describe('aiRouter', () => {
       'chat',
     );
   });
+
+  it('routes structured flowcharts and diagrams to chat instead of raster image generation', () => {
+    assert.equal(
+      routeUserRequest({ text: 'Draw a flowchart of how HTTPS works', hasImageAttachment: false }).task,
+      'chat',
+    );
+    assert.equal(
+      routeUserRequest({ text: 'Create a diagram of OAuth login flow', hasImageAttachment: false }).task,
+      'chat',
+    );
+    assert.equal(
+      routeUserRequest({ text: 'Draw a sunset over the mountains', hasImageAttachment: false }).task,
+      'image_generate',
+    );
+  });
+
+  it('routes descriptive multi-adjective poster prompts directly to image_generate', () => {
+    const res = routeUserRequest({
+      text: 'Create a minimalist burgundy and cream geometric space exploration poster',
+      hasImageAttachment: false,
+    });
+    assert.equal(res.task, 'image_generate');
+    assert.equal(res.style, 'poster');
+  });
 });

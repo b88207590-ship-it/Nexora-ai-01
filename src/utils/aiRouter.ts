@@ -19,7 +19,7 @@ const IMAGE_EDIT_PATTERNS = [
 ];
 
 const IMAGE_GENERATE_PATTERNS = [
-  /\b(generate|create|make|draw|paint|sketch|render|design|produce|visualize|illustrate|craft|show\s+me)\s+(a|an|me\s+a|me\s+an|the|some)?\s*(\w+\s+){0,4}(image|photo|photograph|picture|pic|portrait|selfie|wallpaper|poster|logo|avatar|icon|artwork|art|illustration|painting|drawing|sketch|render|scene|banner|thumbnail|flyer|card|mockup|3d\s+model|sticker)\b/i,
+  /\b(generate|create|make|draw|paint|sketch|render|design|produce|visualize|illustrate|craft|show\s+me)\s+(a|an|me\s+a|me\s+an|the|some)?\s*(?:[\w'-]+\s+){0,10}(image|photo|photograph|picture|pic|portrait|selfie|wallpaper|poster|logo|avatar|icon|artwork|art|illustration|painting|drawing|sketch|render|scene|banner|thumbnail|flyer|card|mockup|3d\s+model|sticker)\b/i,
   /\b(create\s+any\s+photo|make\s+a\s+photo|generate\s+an?\s+image|draw\s+me|draw\s+a|imagine\s+a|photorealistic\s+photo\s+of|realistic\s+photo\s+of|photo\s+of\s+a|picture\s+of\s+a)\b/i,
   /\b(bomma|photo|image|picture|pic|wallpaper|logo|poster|chithram|chitram)\s+(create|generate|chey|cheyi|chesi|cheyyi|ivvu|chupinchu|chupinchey|kavali|geey|geeyi|vesey|tayar|tayaru)\b/i,
   /^(imagine|draw|paint|sketch|render)\s+\S+/i,
@@ -45,6 +45,12 @@ const VISION_QUESTION_PATTERNS = [
   /^(what|who|where|when|why|how|describe|explain|read|transcribe|summarize|identify|count|translate|check|analyze|analyse)\b/i,
   /\?\s*$/,
 ];
+
+const STRUCTURED_DIAGRAM_PATTERN =
+  /\b(flowchart|flow\s*chart|diagram|sequence\s+diagram|architecture\s+flow|data\s+flow|workflow|pipeline|org\s*chart|mind\s*map|state\s+diagram|er\s+diagram|డయాగ్రామ్|ఫ్లోచార్ట్)\b/i;
+
+const EXPLICIT_RASTER_ART_PATTERN =
+  /\b(photorealistic|realistic\s+photo|poster|logo|wallpaper|3d\s+render|watercolor|oil\s+painting|anime|cinematic\s+photo)\b/i;
 
 export function detectImageStyle(text: string): ImageStylePreset {
   const lower = text.toLowerCase();
@@ -131,8 +137,11 @@ export function routeUserRequest(options: {
     wordCount >= 2 &&
     wordCount <= 9 &&
     SHORT_IMAGE_REQUEST_PATTERNS.some((re) => re.test(trimmed));
+  const isStructuredDiagramRequest =
+    STRUCTURED_DIAGRAM_PATTERN.test(trimmed) && !EXPLICIT_RASTER_ART_PATTERN.test(trimmed);
   const isGenerateIntent =
-    IMAGE_GENERATE_PATTERNS.some((re) => re.test(trimmed)) || isShortImagePhrase;
+    !isStructuredDiagramRequest &&
+    (IMAGE_GENERATE_PATTERNS.some((re) => re.test(trimmed)) || isShortImagePhrase);
 
   if (options.hasImageAttachment) {
     if (isEditIntent || (isGenerateIntent && !isVisionQuestion)) {

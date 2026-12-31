@@ -6,11 +6,23 @@ let sessionActive = false;
 let reconnectTimer = null;
 let reconnectMs = 1500;
 let manualDisconnect = false;
+const seenActionIds = new Set();
 let currentSettings = {
   liveMouseCursor: true,
   cursorAnimation: true,
   cursorMode: 'both',
 };
+
+function rememberActionId(actionId) {
+  if (!actionId) return true;
+  if (seenActionIds.has(actionId)) return false;
+  seenActionIds.add(actionId);
+  if (seenActionIds.size > 300) {
+    const first = seenActionIds.values().next().value;
+    if (first) seenActionIds.delete(first);
+  }
+  return true;
+}
 
 function isSafeHttpUrl(raw) {
   try {
@@ -187,6 +199,29 @@ async function executeChromeStep(step) {
     return { message: `Closed tab: ${title}`, activeApp: 'Google Chrome' };
   }
 
+  if (type === 'read_page') {
+    const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!active?.id || !active.url || !isSafeHttpUrl(active.url)) {
+      throw new Error('Cannot read restricted Chrome system pages (chrome://). Open a regular website first.');
+    }
+    await ensureContentScript(active.id);
+    const resp = await chrome.tabs.sendMessage(active.id, {
+      type: 'SKY_DOM_ACTION',
+      step,
+      settings: currentSettings,
+    });
+    if (!resp?.ok) {
+      throw new Error(resp?.message || 'Unable to read active page.');
+    }
+    return {
+      message: resp.message,
+      pageText: resp.pageText || '',
+      activeUrl: active.url,
+      activeTitle: active.title || '',
+      activeApp: 'Google Chrome',
+    };
+  }
+
   if (type === 'scroll' || type === 'click_element' || type === 'fill_input') {
     const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!active?.id || !active.url || !isSafeHttpUrl(active.url)) {
@@ -206,6 +241,135 @@ async function executeChromeStep(step) {
       activeUrl: active.url,
       activeTitle: active.title || '',
       activeApp: 'Google Chrome',
+    };
+  }
+
+  if (type === 'reel_nav') {
+    const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!active?.id || !active.url || !isSafeHttpUrl(active.url)) {
+      throw new Error('Cannot control reels on restricted Chrome system pages.');
+    }
+    const dir = String(step.query || 'next').toLowerCase() === 'previous' ? 'previous' : 'next';
+    const [{ result }] = await chrome.scripting.executeScript({
+      target: { tabId: active.id },
+      func: (direction) => {
+        const key = direction === 'previous' ? 'ArrowUp' : 'ArrowDown';
+        window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+        window.scrollBy({ top: direction === 'previous' ? -window.innerHeight * 0.9 : window.innerHeight * 0.9, behavior: 'smooth' });
+        return { ok: true, message: `Moved to ${direction} reel.` };
+      },
+      args: [dir],
+    });
+    return {
+      message: result?.message || `Moved to ${dir} reel.`,
+      activeUrl: active.url,
+      activeTitle: active.title || '',
+      activeApp: 'Google Chrome',
+      verified: Boolean(result?.ok),
+    };
+  }
+
+  if (type === 'type_text') {
+    const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!active?.id || !active.url || !isSafeHttpUrl(active.url)) {
+      throw new Error('Cannot type on restricted Chrome system pages.');
+    }
+    const textToType = String(step.messageBody || step.text || '').slice(0, 400);
+    const [{ result }] = await chrome.scripting.executeScript({
+      target: { tabId: active.id },
+      func: (val) => {
+        const el = document.activeElement;
+        if (!el) return { ok: false, message: 'No focused text field.' };
+        if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+          el.value = (el.value || '') + val;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          return { ok: true, message: `Typed into ${el.tagName.toLowerCase()}.` };
+        }
+        if (el.isContentEditable) {
+          el.textContent = (el.textContent || '') + val;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          return { ok: true, message: 'Typed into editable field.' };
+        }
+        return { ok: false, message: 'Focus a text box first before typing.' };
+      },
+      args: [textToType],
+    });
+    return {
+      message: result?.message || 'Unable to type text.',
+      activeUrl: active.url,
+      activeTitle: active.title || '',
+      activeApp: 'Google Chrome',
+      verified: Boolean(result?.ok),
+    };
+  }
+
+  if (type === 'media_control') {
+    const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!active?.id || !active.url || !isSafeHttpUrl(active.url)) {
+      throw new Error('No controllable media tab active.');
+    }
+    const action = String(step.query || 'play_pause').toLowerCase();
+    const resultIndex = Number.isInteger(step.resultIndex) ? step.resultIndex : 0;
+    const [{ result }] = await chrome.scripting.executeScript({
+      target: { tabId: active.id },
+      func: (mediaAction, idx) => {
+        if (mediaAction === 'play_result') {
+          const links = Array.from(document.querySelectorAll('a#video-title, ytd-video-renderer a#thumbnail'));
+          const uniqueLinks = links.filter((a) => a && a.href && a.href.includes('/watch'));
+          const target = uniqueLinks[Math.max(0, idx)];
+          if (!target) {
+            return { ok: false, verified: false, message: `Could not find video result #${idx + 1}.` };
+          }
+          target.click();
+          return { ok: true, verified: false, message: `Clicked result #${idx + 1}; loading video.` };
+        }
+        const media = document.querySelector('video, audio');
+        if (!media) {
+          return { ok: false, verified: false, message: 'No active video or audio element found on this tab.' };
+        }
+        if (mediaAction === 'pause') {
+          media.pause();
+          return { ok: true, verified: media.paused === true, message: 'Playback paused.' };
+        }
+        if (mediaAction === 'resume') {
+          media.play?.().catch(() => {});
+          return { ok: true, verified: media.paused === false, message: media.paused === false ? 'Playback resumed.' : 'Requested resume.' };
+        }
+        if (mediaAction === 'stop') {
+          media.pause();
+          media.currentTime = 0;
+          return { ok: true, verified: media.paused === true, message: 'Playback stopped.' };
+        }
+        if (mediaAction === 'mute') {
+          media.muted = !media.muted;
+          return { ok: true, verified: true, message: media.muted ? 'Muted tab audio.' : 'Unmuted tab audio.' };
+        }
+        if (mediaAction === 'volume_up') {
+          media.volume = Math.min(1, (media.volume ?? 1) + 0.15);
+          return { ok: true, verified: true, message: `Volume set to ${Math.round(media.volume * 100)}%.` };
+        }
+        if (mediaAction === 'volume_down') {
+          media.volume = Math.max(0, (media.volume ?? 1) - 0.15);
+          return { ok: true, verified: true, message: `Volume set to ${Math.round(media.volume * 100)}%.` };
+        }
+        if (media.paused) {
+          media.play?.().catch(() => {});
+          return { ok: true, verified: media.paused === false, message: media.paused === false ? 'Playback started.' : 'Requested playback.' };
+        }
+        media.pause();
+        return { ok: true, verified: media.paused === true, message: 'Playback paused.' };
+      },
+      args: [action, resultIndex],
+    });
+    if (!result?.ok) {
+      throw new Error(result?.message || 'Media control failed.');
+    }
+    return {
+      message: result.message,
+      activeUrl: active.url,
+      activeTitle: active.title || '',
+      activeApp: 'Google Chrome',
+      verified: Boolean(result.verified),
     };
   }
 
@@ -300,13 +464,36 @@ async function connectSocket() {
       if (!sessionActive) {
         sessionActive = true;
       }
+      const actionId = msg.actionId || `${msg.taskId || ''}:${msg.step?.id || ''}`;
+      if (!rememberActionId(actionId)) {
+        // Replayed step after socket reconnect — ignore duplicate execution.
+        return;
+      }
+      send({
+        type: 'action_ack',
+        taskId: msg.taskId,
+        stepId: msg.step?.id,
+        actionId,
+        phase: 'executing',
+        message: `Running ${msg.step?.label || msg.step?.type || 'action'}`,
+      });
       try {
         const res = await executeChromeStep(msg.step);
+        send({
+          type: 'action_ack',
+          taskId: msg.taskId,
+          stepId: msg.step?.id,
+          actionId,
+          phase: 'verifying',
+          message: `Verifying ${msg.step?.label || msg.step?.type || 'result'}`,
+        });
         send({
           type: 'action_result',
           taskId: msg.taskId,
           stepId: msg.step.id,
+          actionId,
           ok: true,
+          verified: res.verified !== undefined ? Boolean(res.verified) : true,
           message: res.message,
           activeUrl: res.activeUrl,
           activeTitle: res.activeTitle,
@@ -317,7 +504,9 @@ async function connectSocket() {
           type: 'action_result',
           taskId: msg.taskId,
           stepId: msg.step.id,
+          actionId,
           ok: false,
+          verified: false,
           message: err instanceof Error ? err.message : 'Chrome action failed.',
         });
       }

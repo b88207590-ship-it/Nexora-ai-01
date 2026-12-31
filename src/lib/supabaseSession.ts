@@ -1,6 +1,7 @@
 export interface SupabaseSessionUser {
   id: string;
   email: string;
+  phone?: string;
   displayName?: string;
   avatarUrl?: string | null;
 }
@@ -19,8 +20,15 @@ export interface SupabaseSessionState {
 
 export interface SupabaseAuthProvidersStatus {
   configured: boolean;
+  phoneEnabled: boolean;
   emailEnabled: boolean;
-  googleEnabled: boolean;
+  error?: string;
+}
+
+export interface SupabasePhoneOtpResponse {
+  ok: boolean;
+  phone?: string;
+  retryAfterSeconds?: number;
   error?: string;
 }
 
@@ -70,13 +78,39 @@ export function detectEmailTypo(email: string): string | null {
   return suggestion ? `${local}@${suggestion}` : null;
 }
 
+/**
+ * Formats user input into an E.164 phone number for validation before sending OTP.
+ * 10-digit Indian mobile numbers (starting 6–9) default to +91.
+ */
+export function formatPhoneForOtp(raw: string): string {
+  const compact = raw.trim().replace(/[\s\-().]+/g, '');
+  if (!compact) return '';
+  if (/^[6-9]\d{9}$/.test(compact)) return `+91${compact}`;
+  if (/^0[6-9]\d{9}$/.test(compact)) return `+91${compact.slice(1)}`;
+  if (/^\+[1-9]\d{7,14}$/.test(compact)) return compact;
+  if (/^[1-9]\d{10,14}$/.test(compact)) return `+${compact}`;
+  return '';
+}
+
+export function isValidOtpCode(raw: string): boolean {
+  return /^\d{4,8}$/.test(raw.trim());
+}
+
+export function formatPhoneDisplay(phone?: string | null): string {
+  if (!phone) return '';
+  const clean = phone.trim();
+  const inMatch = clean.match(/^\+91(\d{5})(\d{5})$/);
+  if (inMatch) return `+91 ${inMatch[1]} ${inMatch[2]}`;
+  return clean;
+}
+
 export async function getSupabaseAuthProviders(): Promise<SupabaseAuthProvidersStatus> {
   try {
     const res = await fetch('/api/supabase/auth/providers', { method: 'GET' });
-    if (!res.ok) return { configured: false, emailEnabled: true, googleEnabled: false };
+    if (!res.ok) return { configured: false, phoneEnabled: false, emailEnabled: false };
     return (await res.json()) as SupabaseAuthProvidersStatus;
   } catch {
-    return { configured: false, emailEnabled: true, googleEnabled: false };
+    return { configured: false, phoneEnabled: false, emailEnabled: false };
   }
 }
 
@@ -103,6 +137,57 @@ export async function getSupabaseSession(): Promise<SupabaseSessionState> {
       user: null,
       accessToken: null,
       expiresAt: null,
+    };
+  }
+}
+
+export async function sendSupabasePhoneOtp(phone: string): Promise<SupabasePhoneOtpResponse> {
+  try {
+    const res = await fetch('/api/supabase/auth/phone/send', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone }),
+    });
+    return (await res.json().catch(() => ({
+      ok: false,
+      error: 'Could not send OTP right now. Please try again.',
+    }))) as SupabasePhoneOtpResponse;
+  } catch {
+    return {
+      ok: false,
+      error: 'Could not reach account service right now.',
+    };
+  }
+}
+
+export async function verifySupabasePhoneOtp(
+  phone: string,
+  code: string,
+): Promise<SupabaseSessionState> {
+  try {
+    const res = await fetch('/api/supabase/auth/phone/verify', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone, code }),
+    });
+    return (await res.json().catch(() => ({
+      authenticated: false,
+      configured: true,
+      user: null,
+      accessToken: null,
+      expiresAt: null,
+      error: 'Could not verify OTP right now. Please try again.',
+    }))) as SupabaseSessionState;
+  } catch {
+    return {
+      authenticated: false,
+      configured: true,
+      user: null,
+      accessToken: null,
+      expiresAt: null,
+      error: 'Could not reach account service right now.',
     };
   }
 }
@@ -144,25 +229,6 @@ export async function signUpSupabaseAccount(
     accessToken: null,
     expiresAt: null,
     error: 'Could not reach account service right now.',
-  }))) as SupabaseSessionState;
-}
-
-export async function exchangeGoogleIdTokenForSession(
-  idToken: string,
-): Promise<SupabaseSessionState> {
-  const res = await fetch('/api/supabase/auth/google/id-token', {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ idToken }),
-  });
-  return (await res.json().catch(() => ({
-    authenticated: false,
-    configured: true,
-    user: null,
-    accessToken: null,
-    expiresAt: null,
-    error: 'Could not sync Google sign-in right now.',
   }))) as SupabaseSessionState;
 }
 

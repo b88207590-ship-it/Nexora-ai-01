@@ -165,9 +165,37 @@ export interface SkyActionStep {
   result?: string;
 }
 
+export type SkyExecutionPhase =
+  | 'idle'
+  | 'listening'
+  | 'understanding'
+  | 'planning'
+  | 'executing'
+  | 'verifying'
+  | 'recovering'
+  | 'completed'
+  | 'paused'
+  | 'error';
+
+export interface SkyDiagnosticsSnapshot {
+  sessionId: string | null;
+  status: SkySessionStatus;
+  executionPhase: SkyExecutionPhase;
+  activeTaskId: string | null;
+  totalTasks: number;
+  completedTasks: number;
+  failedTasks: number;
+  ackCount: number;
+  droppedDuplicates: number;
+  lastAckAt: string | null;
+  lastError: string | null;
+  connectors: SkyConnectorStatuses;
+}
+
 export interface SkySessionState {
   id: string | null;
   status: SkySessionStatus;
+  executionPhase?: SkyExecutionPhase;
   screenSource: SkyScreenSource;
   companionConnected: boolean;
   chromeConnected: boolean;

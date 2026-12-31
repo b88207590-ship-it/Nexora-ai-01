@@ -498,10 +498,10 @@ export class ImageGenerationRouter {
     if (candidates.length === 0) {
       const msg =
         request.mode === 'remove_bg'
-          ? 'Background removal is unavailable because no compatible provider (HF_TOKEN) is configured.'
+          ? 'Background removal is temporarily unavailable right now. Please try again later.'
           : teluguPrompt
-            ? 'ప్రస్తుతం ఏ ఫ్రీ-ఫస్ట్ ఇమేజ్ ప్రొవైడర్ కాన్ఫిగర్ కాలేదు. దయచేసి Supabase Secrets లేదా Settings > Secrets లో GEMINI_API_KEY లేదా HF_TOKEN యాడ్ చేయండి.'
-            : 'No free-first image provider is currently configured. Add GEMINI_API_KEY or HF_TOKEN in Settings > Secrets.';
+            ? 'ప్రస్తుతం ఇమేజ్ తయారు చేయలేకపోతున్నాను. దయచేసి కొద్దిసేపట్లో మళ్లీ ప్రయత్నించండి.'
+            : "I'm unable to create an image right now. Please try again in a moment.";
       return {
         ok: false,
         error: {
@@ -729,7 +729,7 @@ export class ImageGenerationRouter {
       teluguPrompt && chosen.kind === 'rate_limit'
         ? 'ఉచిత ఇమేజ్ జనరేటర్ కాసేపు కూల్‌డౌన్‌లో ఉంది (45 సెకన్లకు ఒక ఇమేజ్). దయచేసి కొన్ని సెకన్లు ఆగి మళ్లీ ప్రయత్నించండి.'
         : teluguPrompt && (chosen.kind === 'quota_zero' || chosen.kind === 'quota_exhausted' || chosen.kind === 'auth_error')
-          ? 'ప్రస్తుతం కాన్ఫిగర్ చేసిన ఫ్రీ-ఫస్ట్ ఇమేజ్ ప్రొవైడర్లకు ఉచిత కోటా లేదు లేదా కీ చెల్లదు. Settings > Secrets లో చెల్లుబాటు అయ్యే GEMINI_API_KEY (బిల్లింగ్/కోటాతో) లేదా HF_TOKEN యాడ్ చేయండి.'
+          ? 'ప్రస్తుతం ఇమేజ్ తయారు చేయలేకపోతున్నాను. దయచేసి కొద్దిసేపట్లో మళ్లీ ప్రయత్నించండి.'
           : chosen.message;
 
     return {

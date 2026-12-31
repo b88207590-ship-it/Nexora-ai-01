@@ -903,6 +903,205 @@
           "cursorY": null
         }
       ]
+    },
+    "sid:14914cca9b03752f5cd9bd84fe6e637277faa69d41807bde": {
+      "settings": {
+        "enabled": true,
+        "autoStartOnOpen": false,
+        "chromeConnectorEnabled": true,
+        "desktopCompanionEnabled": true,
+        "androidCompanionEnabled": true,
+        "liveMouseCursor": true,
+        "cursorAnimation": true,
+        "cursorMode": "both",
+        "liveScreenUnderstanding": true,
+        "voiceControl": true,
+        "mouseControl": true,
+        "keyboardControl": true,
+        "browserAutomation": true,
+        "fileManagement": true,
+        "desktopAppControl": true,
+        "mobileAppControl": true,
+        "liveActionVisualization": true,
+        "askBeforeSensitiveActions": true,
+        "retainScreenFrames": false,
+        "retainVoiceAudio": false
+      },
+      "devices": [],
+      "tasks": [],
+      "logs": [
+        {
+          "id": "log_94e2a5a4-da6f-462c-bce6-fa8c60a7fdb9",
+          "ownerKey": "sid:14914cca9b03752f5cd9bd84fe6e637277faa69d41807bde",
+          "createdAt": "2026-12-29T15:14:33.511Z",
+          "sessionId": "sess_b479d7f2-bdbb-4ae7-bebb-65a26cdf6e9b",
+          "taskId": null,
+          "actionType": "session",
+          "targetLabel": "Browser session",
+          "sensitive": false,
+          "approvalStatus": "auto_allowed",
+          "executionStatus": "completed",
+          "message": "Session started (no device connector connected yet; OS/browser actions will queue as disconnected).",
+          "cursorX": null,
+          "cursorY": null
+        }
+      ]
+    },
+    "sid:138b2fd227012a92a69b856ace3ee2d36808a604827aa06b": {
+      "settings": {
+        "enabled": true,
+        "autoStartOnOpen": false,
+        "chromeConnectorEnabled": true,
+        "desktopCompanionEnabled": true,
+        "androidCompanionEnabled": true,
+        "liveMouseCursor": true,
+        "cursorAnimation": true,
+        "cursorMode": "both",
+        "liveScreenUnderstanding": true,
+        "voiceControl": true,
+        "mouseControl": true,
+        "keyboardControl": true,
+        "browserAutomation": true,
+        "fileManagement": true,
+        "desktopAppControl": true,
+        "mobileAppControl": true,
+        "liveActionVisualization": true,
+        "askBeforeSensitiveActions": true,
+        "retainScreenFrames": false,
+        "retainVoiceAudio": false
+      },
+      "devices": [],
+      "tasks": [],
+      "logs": [
+        {
+          "id": "log_80ffac39-b91d-4082-96db-71f1f8e3cc36",
+          "ownerKey": "sid:138b2fd227012a92a69b856ace3ee2d36808a604827aa06b",
+          "createdAt": "2026-12-29T15:15:07.173Z",
+          "sessionId": "sess_3aa10cea-5f30-4d60-b6c8-286ca15b0eda",
+          "taskId": null,
+          "actionType": "session",
+          "targetLabel": "Browser session",
+          "sensitive": false,
+          "approvalStatus": "auto_allowed",
+          "executionStatus": "completed",
+          "message": "Session started (no device connector connected yet; OS/browser actions will queue as disconnected).",
+          "cursorX": null,
+          "cursorY": null
+        }
+      ]
+    },
+    "sid:e075c127390e56ad3052e519334f78a5c2455b511fef1264": {
+      "settings": {
+        "enabled": true,
+        "autoStartOnOpen": false,
+        "chromeConnectorEnabled": true,
+        "desktopCompanionEnabled": true,
+        "androidCompanionEnabled": true,
+        "liveMouseCursor": true,
+        "cursorAnimation": true,
+        "cursorMode": "both",
+        "liveScreenUnderstanding": true,
+        "voiceControl": true,
+        "mouseControl": true,
+        "keyboardControl": true,
+        "browserAutomation": true,
+        "fileManagement": true,
+        "desktopAppControl": true,
+        "mobileAppControl": true,
+        "liveActionVisualization": true,
+        "askBeforeSensitiveActions": true,
+        "retainScreenFrames": false,
+        "retainVoiceAudio": false
+      },
+      "devices": [],
+      "tasks": [],
+      "logs": [
+        {
+          "id": "log_6e3d73df-9f38-4d06-b70e-2a4ee9abef34",
+          "ownerKey": "sid:e075c127390e56ad3052e519334f78a5c2455b511fef1264",
+          "createdAt": "2026-12-29T15:21:04.606Z",
+          "sessionId": "sess_b7524d67-c988-409a-9481-62f281cf7baf",
+          "taskId": null,
+          "actionType": "session",
+          "targetLabel": "Browser session",
+          "sensitive": false,
+          "approvalStatus": "auto_allowed",
+          "executionStatus": "completed",
+          "message": "Session started (no device connector connected yet; OS/browser actions will queue as disconnected).",
+          "cursorX": null,
+          "cursorY": null
+        }
+      ]
+    },
+    "sid:a5804572c0500171bb8602f739768b994726f70a7a151288": {
+      "settings": {
+        "enabled": true,
+        "autoStartOnOpen": false,
+        "chromeConnectorEnabled": true,
+        "desktopCompanionEnabled": true,
+        "androidCompanionEnabled": true,
+        "liveMouseCursor": true,
+        "cursorAnimation": true,
+        "cursorMode": "both",
+        "liveScreenUnderstanding": true,
+        "voiceControl": true,
+        "mouseControl": true,
+        "keyboardControl": true,
+        "browserAutomation": true,
+        "fileManagement": true,
+        "desktopAppControl": true,
+        "mobileAppControl": true,
+        "liveActionVisualization": true,
+        "askBeforeSensitiveActions": true,
+        "retainScreenFrames": false,
+        "retainVoiceAudio": false
+      },
+      "devices": [],
+      "tasks": [],
+      "logs": []
+    },
+    "sid:7c568c08dd4bf5a89650a5dbe34a6239fa95a4b59b6dd483": {
+      "settings": {
+        "enabled": true,
+        "autoStartOnOpen": false,
+        "chromeConnectorEnabled": true,
+        "desktopCompanionEnabled": true,
+        "androidCompanionEnabled": true,
+        "liveMouseCursor": true,
+        "cursorAnimation": true,
+        "cursorMode": "both",
+        "liveScreenUnderstanding": true,
+        "voiceControl": true,
+        "mouseControl": true,
+        "keyboardControl": true,
+        "browserAutomation": true,
+        "fileManagement": true,
+        "desktopAppControl": true,
+        "mobileAppControl": true,
+        "liveActionVisualization": true,
+        "askBeforeSensitiveActions": true,
+        "retainScreenFrames": false,
+        "retainVoiceAudio": false
+      },
+      "devices": [],
+      "tasks": [],
+      "logs": [
+        {
+          "id": "log_824b1d20-08c5-4e68-a66a-3cbda9c41f61",
+          "ownerKey": "sid:7c568c08dd4bf5a89650a5dbe34a6239fa95a4b59b6dd483",
+          "createdAt": "2026-12-29T15:38:48.552Z",
+          "sessionId": "sess_32c6e6d7-8dbd-4ade-b97a-660022342d2b",
+          "taskId": null,
+          "actionType": "session",
+          "targetLabel": "Browser session",
+          "sensitive": false,
+          "approvalStatus": "auto_allowed",
+          "executionStatus": "completed",
+          "message": "Session started (no device connector connected yet; OS/browser actions will queue as disconnected).",
+          "cursorX": null,
+          "cursorY": null
+        }
+      ]
     }
   }
 }

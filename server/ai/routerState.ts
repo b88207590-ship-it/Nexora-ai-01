@@ -18,19 +18,56 @@ const DEFAULT_HEALTH_CHECK_INTERVAL_MINUTES = 5;
 
 export function redactSecrets(input: string): string {
   return input
-    .replace(/AIza[0-9A-Za-z\-_]+/g, '[redacted]')
-    .replace(/sk-(?:ant-|proj-)?[0-9A-Za-z\-_]{10,}/g, '[redacted]')
-    .replace(/Bearer\s+[0-9A-Za-z\-_.]+/gi, 'Bearer [redacted]')
+    .replace(/AIza[0-9A-Za-z\-_*]+/g, '[redacted]')
+    .replace(/sk-(?:ant-|proj-)?[0-9A-Za-z\-_*]{8,}/g, '[redacted]')
+    .replace(/Bearer\s+[0-9A-Za-z\-_.*]+/gi, 'Bearer [redacted]')
     .replace(/x-api-key[:=]\s*[^\s,;]+/gi, 'x-api-key: [redacted]')
     .slice(0, 260);
 }
 
+/** Strips accidental surrounding quotes, newlines/whitespace, or leading "Bearer " from env secrets. */
+export function normalizeProviderApiKey(raw: string | undefined | null): string {
+  if (!raw) return '';
+  let key = String(raw).trim();
+  for (let i = 0; i < 2; i++) {
+    if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))) {
+      key = key.slice(1, -1).trim();
+    }
+    if (/^bearer\s+/i.test(key)) {
+      key = key.replace(/^bearer\s+/i, '').trim();
+    }
+  }
+  // Remove embedded CR/LF/tabs or stray spaces introduced during paste
+  return key.replace(/\s+/g, '');
+}
+
+/** Returns a safe masked preview of an API key (last 4 chars only, never the prefix or full secret). */
+export function maskApiKey(raw: string | undefined | null): string | null {
+  const key = normalizeProviderApiKey(raw);
+  if (!key) return null;
+  if (key.length < 8) return '••••••••';
+  return `••••${key.slice(-4)}`;
+}
+
 export function sanitizeNexoraPublicError(raw: unknown): string {
   const text = raw instanceof Error ? raw.message : String(raw ?? '');
-  if (!text) return 'NEXORA AI encountered an unexpected error.';
+  if (!text) return "I'm having a little trouble responding. Please try again in a moment. 😊";
+  if (
+    /api[_\s-]?key|unauthorized|authentication|permission|forbidden|billing|credit|quota|rate[_\s-]?limit|429|401|402|403|404|500|502|503|504|529|http\s*\d{3}|econn|enotfound|fetch failed|network|socket|timeout|timed out|supabase|pollinations|hugging\s*face|cloudflare|vertex|provider|edge function|settings\s*>\s*secrets|could not respond right now|cloud is not responding/i.test(
+      text,
+    )
+  ) {
+    if (/image|vision|analyze\s+that\s+image/i.test(text)) {
+      return "I couldn't analyze that image properly. Could you try uploading it again?";
+    }
+    if (/fetch failed|econn|enotfound|network|socket|reach|timeout|timed out/i.test(text)) {
+      return "Your message couldn't be processed right now. Please try again.";
+    }
+    return "I'm having a little trouble responding. Please try again in a moment. 😊";
+  }
   return redactSecrets(text)
     .replace(
-      /\b(openai|chatgpt|gpt-?\d[\w.\-]*|anthropic|claude[\w.\-]*|gemini[\w.\-]*|google\s*ai|vertex)\b/gi,
+      /\b(openai|chatgpt|gpt-?\d[\w.\-]*|anthropic|claude[\w.\-]*|gemini[\w.\-]*|google\s*ai|google|vertex|supabase|pollinations|hugging\s*face|huggingface|cloudflare|hf_token)\b/gi,
       'NEXORA AI',
     )
     .slice(0, 220);
@@ -352,7 +389,7 @@ export class ProviderRegistryState {
 
   /** Stores an admin-supplied credential ONLY in server process memory. Never written to disk/DB/logs. */
   setMemoryKey(id: ProviderId, key: string): void {
-    const trimmed = key.trim();
+    const trimmed = normalizeProviderApiKey(key);
     if (!trimmed) {
       this.memoryKeys.delete(id);
     } else {
@@ -360,6 +397,16 @@ export class ProviderRegistryState {
     }
     this.resetErrorState(id);
     this.touch();
+  }
+
+  /** Removes an ephemeral runtime key override without touching server env secrets. */
+  removeMemoryKey(id: ProviderId): { removedMemoryKey: boolean; envKeyStillPresent: boolean } {
+    const removedMemoryKey = this.memoryKeys.delete(id);
+    const envVar = PROVIDER_DEFINITIONS[id].envVar;
+    const envKeyStillPresent = normalizeProviderApiKey(process.env[envVar]).length > 0;
+    this.resetErrorState(id);
+    this.touch();
+    return { removedMemoryKey, envKeyStillPresent };
   }
 
   private resetErrorState(id: ProviderId): void {
@@ -376,15 +423,15 @@ export class ProviderRegistryState {
 
   getApiKey(id: ProviderId): string {
     const memKey = this.memoryKeys.get(id);
-    if (memKey) return memKey;
+    if (memKey) return normalizeProviderApiKey(memKey);
     const envVar = PROVIDER_DEFINITIONS[id].envVar;
-    return (process.env[envVar] || '').trim();
+    return normalizeProviderApiKey(process.env[envVar]);
   }
 
   getCredentialSource(id: ProviderId): 'env' | 'runtime_memory' | 'none' {
     if (this.memoryKeys.get(id)) return 'runtime_memory';
     const envVar = PROVIDER_DEFINITIONS[id].envVar;
-    return (process.env[envVar] || '').trim() ? 'env' : 'none';
+    return normalizeProviderApiKey(process.env[envVar]) ? 'env' : 'none';
   }
 
   isConfigured(id: ProviderId): boolean {
@@ -733,6 +780,7 @@ export class ProviderRegistryState {
           envVar: def.envVar,
           modelEnvVar: def.modelEnvVar,
           configured: this.isConfigured(cfg.id),
+          maskedKey: maskApiKey(this.getApiKey(cfg.id)),
           credentialSource: this.getCredentialSource(cfg.id),
           optional: def.optional,
           enabled: cfg.enabled,

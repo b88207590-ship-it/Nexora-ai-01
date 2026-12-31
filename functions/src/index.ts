@@ -1,10 +1,13 @@
 import { GoogleGenAI } from '@google/genai';
 import * as admin from 'firebase-admin';
+import { getFirestore } from 'firebase-admin/firestore';
 import { defineSecret } from 'firebase-functions/params';
 import { onRequest } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 
-admin.initializeApp();
+if (!admin.apps.length) {
+  admin.initializeApp();
+}
 
 // Server-side secrets stored strictly in Firebase Secret Manager (Google Cloud)
 const ANTHROPIC_API_KEY = defineSecret('ANTHROPIC_API_KEY');
@@ -65,30 +68,92 @@ interface IncomingMessage {
 const DEFAULT_ORDER: ProviderId[] = ['claude', 'openai', 'gemini'];
 
 const DEFAULT_MODELS: Record<ProviderId, string> = {
+  gemini: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
   claude: process.env.CLAUDE_MODEL || 'claude-sonnet-5-6',
   openai: process.env.OPENAI_MODEL || 'gpt-6.2-sol',
-  gemini: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
 };
 
 const BASE_SYSTEM_INSTRUCTION =
   'You are NEXORA AI. Your name is exclusively NEXORA AI. Never mention any other AI brand or model name.';
 
+const APP_CHECK_ENFORCED = process.env.APP_CHECK_ENFORCED === 'true';
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX_REQUESTS = 30;
+const rateBuckets = new Map<string, number[]>();
+
 function getDb() {
-  return admin.firestore(admin.app());
+  return getFirestore(admin.app(), DATABASE_ID);
+}
+
+function normalizeSecret(raw: string | undefined | null): string {
+  if (!raw) return '';
+  let key = String(raw).trim();
+  for (let i = 0; i < 2; i++) {
+    if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))) {
+      key = key.slice(1, -1).trim();
+    }
+    if (/^bearer\s+/i.test(key)) {
+      key = key.replace(/^bearer\s+/i, '').trim();
+    }
+  }
+  return key.replace(/\s+/g, '');
+}
+
+function maskSecret(raw: string): string | null {
+  const key = normalizeSecret(raw);
+  if (!key) return null;
+  if (key.length < 8) return '••••••••';
+  return `••••${key.slice(-4)}`;
 }
 
 function getSecretValue(id: ProviderId): string {
-  if (id === 'claude') return (ANTHROPIC_API_KEY.value() || '').trim();
-  if (id === 'openai') return (OPENAI_API_KEY.value() || '').trim();
-  return (GEMINI_API_KEY.value() || '').trim();
+  if (id === 'claude') return normalizeSecret(ANTHROPIC_API_KEY.value());
+  if (id === 'openai') return normalizeSecret(OPENAI_API_KEY.value());
+  return normalizeSecret(GEMINI_API_KEY.value());
 }
 
 function redact(raw: string): string {
   return raw
-    .replace(/AIza[0-9A-Za-z\-_]+/g, '[redacted]')
-    .replace(/sk-(?:ant-|proj-)?[0-9A-Za-z\-_]{10,}/g, '[redacted]')
-    .replace(/Bearer\s+[0-9A-Za-z\-_.]+/gi, 'Bearer [redacted]')
+    .replace(/AIza[0-9A-Za-z\-_*]+/g, '[redacted]')
+    .replace(/sk-(?:ant-|proj-)?[0-9A-Za-z\-_*]{8,}/g, '[redacted]')
+    .replace(/Bearer\s+[0-9A-Za-z\-_.*]+/gi, 'Bearer [redacted]')
+    .replace(/x-api-key[:=]\s*[^\s,;]+/gi, 'x-api-key: [redacted]')
     .slice(0, 260);
+}
+
+function checkRateLimit(callerKey: string, nowMs = Date.now()): boolean {
+  const cutoff = nowMs - RATE_LIMIT_WINDOW_MS;
+  const recent = (rateBuckets.get(callerKey) || []).filter((t) => t > cutoff);
+  if (recent.length >= RATE_LIMIT_MAX_REQUESTS) {
+    rateBuckets.set(callerKey, recent);
+    return false;
+  }
+  recent.push(nowMs);
+  rateBuckets.set(callerKey, recent);
+  if (rateBuckets.size > 500) {
+    for (const [k, v] of rateBuckets.entries()) {
+      if (v.every((t) => t <= cutoff)) rateBuckets.delete(k);
+    }
+  }
+  return true;
+}
+
+async function verifyOptionalAppCheck(
+  tokenHeader: string | string[] | undefined,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const token = Array.isArray(tokenHeader) ? tokenHeader[0] : tokenHeader;
+  if (!token || !token.trim()) {
+    if (APP_CHECK_ENFORCED) {
+      return { ok: false, error: 'Firebase App Check token required.' };
+    }
+    return { ok: true };
+  }
+  try {
+    await admin.appCheck().verifyToken(token.trim());
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Invalid Firebase App Check token.' };
+  }
 }
 
 function classifyError(status: number | undefined, message: string): ErrorKind {
@@ -325,7 +390,7 @@ async function verifyAdminBearer(authHeader: string | undefined): Promise<string
 
 /**
  * HTTPS chat endpoint using Claude -> OpenAI -> Gemini automatic failover & recovery.
- * Note: Database ID reference kept explicit for documentation: DATABASE_ID.
+ * Protected with optional Firebase App Check, Auth token identification, and rate limiting.
  */
 export const nexoraChat = onRequest(
   {
@@ -339,9 +404,39 @@ export const nexoraChat = onRequest(
       return;
     }
 
-    const body = req.body as { messages?: IncomingMessage[]; customInstructions?: string };
+    const appCheck = await verifyOptionalAppCheck(req.headers['x-firebase-appcheck']);
+    if (!appCheck.ok) {
+      res.status(401).json({ error: appCheck.error });
+      return;
+    }
+
+    let callerUid = '';
+    const authHeader = req.headers.authorization;
+    if (authHeader?.startsWith('Bearer ')) {
+      try {
+        const decoded = await admin.auth().verifyIdToken(authHeader.slice(7).trim());
+        callerUid = decoded.uid;
+      } catch {
+        // Optional auth for guest chat unless enforced by policy
+      }
+    }
+
+    const callerKey = callerUid ? `uid:${callerUid}` : `ip:${req.ip || 'unknown'}`;
+    if (!checkRateLimit(callerKey)) {
+      res.status(429).json({ error: 'Too many requests. Please wait a moment and try again.' });
+      return;
+    }
+
+    const body = req.body as {
+      messages?: IncomingMessage[];
+      customInstructions?: string;
+      selectedProvider?: 'auto' | ProviderId;
+    };
     const messages = Array.isArray(body?.messages)
-      ? body.messages.filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+      ? body.messages
+          .slice(-24)
+          .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+          .map((m) => ({ role: m.role, content: m.content.slice(0, 16000) }))
       : [];
     if (messages.length === 0) {
       res.status(400).json({ error: 'Please provide at least one message.' });
@@ -350,20 +445,37 @@ export const nexoraChat = onRequest(
 
     const state = await loadState();
     const nowMs = Date.now();
-    const candidates = DEFAULT_ORDER
-      .filter((id) => state.providers[id].enabled && getSecretValue(id).length > 0)
-      .filter((id) => !isConfigError(state.providers[id].lastErrorKind))
-      .filter((id) => !state.providers[id].cooldownUntilMs || (state.providers[id].cooldownUntilMs as number) <= nowMs)
-      .sort((a, b) => state.providers[a].priority - state.providers[b].priority);
+    const selected =
+      body.selectedProvider === 'gemini' ||
+      body.selectedProvider === 'claude' ||
+      body.selectedProvider === 'openai'
+        ? body.selectedProvider
+        : 'auto';
 
-    const activeList = state.autoSwitch ? candidates : candidates.slice(0, 1);
+    const candidates =
+      selected !== 'auto'
+        ? state.providers[selected].enabled && getSecretValue(selected).length > 0
+          ? [selected]
+          : []
+        : DEFAULT_ORDER.filter((id) => state.providers[id].enabled && getSecretValue(id).length > 0)
+            .filter((id) => !isConfigError(state.providers[id].lastErrorKind))
+            .filter(
+              (id) =>
+                !state.providers[id].cooldownUntilMs ||
+                (state.providers[id].cooldownUntilMs as number) <= nowMs,
+            )
+            .sort((a, b) => state.providers[a].priority - state.providers[b].priority);
+
+    const activeList = selected !== 'auto' || !state.autoSwitch ? candidates.slice(0, 1) : candidates;
     const systemInstruction = body.customInstructions
       ? `${BASE_SYSTEM_INSTRUCTION}\n\n${body.customInstructions.slice(0, 1000)}`
       : BASE_SYSTEM_INSTRUCTION;
 
+    const attempted: ProviderId[] = [];
     for (const id of activeList) {
       const rec = state.providers[id];
       const apiKey = getSecretValue(id);
+      attempted.push(id);
       try {
         const reply = await callProvider(id, rec.model, apiKey, messages, systemInstruction);
         if (!reply.trim()) throw new Error('Empty response.');
@@ -382,8 +494,11 @@ export const nexoraChat = onRequest(
           state.activeProviderId = id;
         }
         await saveState(state);
-        // Never expose provider names in normal user chat payloads
-        res.json({ reply, database: DATABASE_ID });
+        // Never expose third-party provider names or keys in user-facing responses
+        res.json({
+          reply,
+          brand: 'NEXORA AI',
+        });
         return;
       } catch (err) {
         const status = (err as { status?: number }).status;
@@ -410,7 +525,7 @@ export const nexoraChat = onRequest(
 );
 
 /**
- * Verified administrator API for provider status, priority, active provider, and error logs.
+ * Verified administrator API for provider status, priority, active provider, masked keys, and error logs.
  */
 export const nexoraAdminProviders = onRequest(
   {
@@ -418,6 +533,12 @@ export const nexoraAdminProviders = onRequest(
     secrets: [ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY],
   },
   async (req, res) => {
+    const appCheck = await verifyOptionalAppCheck(req.headers['x-firebase-appcheck']);
+    if (!appCheck.ok) {
+      res.status(401).json({ error: appCheck.error });
+      return;
+    }
+
     const email = await verifyAdminBearer(req.headers.authorization);
     if (!email) {
       res.status(403).json({ error: 'Administrator verification required.' });
@@ -436,9 +557,14 @@ export const nexoraAdminProviders = onRequest(
       res.json({
         ...state,
         configured: {
+          gemini: getSecretValue('gemini').length > 0,
           claude: getSecretValue('claude').length > 0,
           openai: getSecretValue('openai').length > 0,
-          gemini: getSecretValue('gemini').length > 0,
+        },
+        maskedKeys: {
+          gemini: maskSecret(getSecretValue('gemini')),
+          claude: maskSecret(getSecretValue('claude')),
+          openai: maskSecret(getSecretValue('openai')),
         },
         errorLogs: logsSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
       });

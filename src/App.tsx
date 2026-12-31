@@ -6,7 +6,9 @@ import { ConfirmDialog } from './components/ConfirmDialog';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LiveVoiceModal } from './components/LiveVoiceModal';
 import { MessageList } from './components/MessageList';
+import { MissionStatusStrip } from './components/MissionStatusStrip';
 import { NexoraBrandMark } from './components/NexoraBrandMark';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { Sidebar } from './components/Sidebar';
 import { SkyWorkspace } from './components/SkyWorkspace';
 import {
@@ -32,22 +34,27 @@ import {
   saveGeneratedImageMetadata,
   saveUserProfile,
   SHEETS_SCOPE,
-  signInWithGoogle,
   signOutAccount,
   subscribeAuthState,
   TASKS_SCOPE,
   updateUserConversationMeta,
 } from './lib/firebase';
-import { sendChatToSupabaseRouter } from './lib/supabaseRouter';
+import {
+  FRIENDLY_CONNECTION_ERROR,
+  FRIENDLY_IMAGE_ERROR,
+  scrubRouterErrorText,
+  sendChatToSupabaseRouter,
+} from './lib/supabaseRouter';
 import {
   deleteMemoryConversation,
   listMemoryConversationMessages,
   listMemoryConversations,
   renameMemoryConversation,
+  saveMemoryConversationMessage,
 } from './lib/supabaseMemoryClient';
 import {
-  exchangeGoogleIdTokenForSession,
   getSupabaseSession,
+  signOutSupabaseAccount,
   type SupabaseSessionUser,
 } from './lib/supabaseSession';
 import { runImageJobAndWait } from './lib/imageBackendClient';
@@ -98,6 +105,7 @@ import {
   selectConversationMessages,
   sortConversationsRecentFirst,
 } from './utils/chatUtils';
+import { resolveChatPersistencePlan } from './utils/chatPersistence';
 
 interface PluginRuntimeState {
   connected: boolean;
@@ -196,18 +204,58 @@ function NexoraApp() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarSection, setSidebarSection] = useState<SidebarSection>('history');
   const [webSearchEnabled, setWebSearchEnabled] = useState(false);
+  // Clear any previously saved manual provider override so users always experience unified NEXORA AI
+  useEffect(() => {
+    try {
+      localStorage.removeItem('nexora_multi_brain_enabled');
+      localStorage.removeItem('nexora_selected_provider');
+    } catch {
+      // Ignore storage quota/privacy mode errors
+    }
+  }, []);
   const [liveOpen, setLiveOpen] = useState(false);
   const [skyOpen, setSkyOpen] = useState(false);
+  const [skyInitialCommand, setSkyInitialCommand] = useState<string | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
   const [toastNotice, setToastNotice] = useState<string | null>(null);
 
+  // Support PWA shortcut & Apple Shortcuts deep links (/?sky=1&cmd=...)
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const wantsSky = params.get('sky') === '1' || params.get('sky') === 'true';
+      const cmd = params.get('cmd');
+      if (wantsSky || cmd) {
+        setSkyOpen(true);
+        if (cmd && cmd.trim()) {
+          setSkyInitialCommand(cmd.trim().slice(0, 500));
+        }
+        params.delete('sky');
+        params.delete('cmd');
+        const nextQuery = params.toString();
+        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    } catch {
+      // Ignore malformed URL params
+    }
+  }, []);
+
   // Auth state (Firebase Auth preserved + optional Supabase Auth sync session held in memory)
   const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [isSigningIn, setIsSigningIn] = useState(false);
-  const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [supabaseUser, setSupabaseUser] = useState<SupabaseSessionUser | null>(null);
   const [supabaseAccessToken, setSupabaseAccessToken] = useState<string | null>(null);
+  const persistencePlan = useMemo(
+    () =>
+      resolveChatPersistencePlan({
+        hasFirebaseUser: Boolean(user),
+        hasSupabaseUser: Boolean(supabaseUser),
+        hasSupabaseToken: Boolean(supabaseAccessToken),
+      }),
+    [user, supabaseUser, supabaseAccessToken],
+  );
+  const supabaseSignedInRef = useRef(false);
+  supabaseSignedInRef.current = persistencePlan.useSupabase;
 
   // Conversation & message state (strictly isolated per conversationId)
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -242,33 +290,23 @@ function NexoraApp() {
   useEffect(() => {
     let active = true;
     const params = new URLSearchParams(window.location.search);
-    const authStatus = params.get('auth_status');
-    const authError = params.get('auth_error');
-    if (authStatus || authError) {
+    if (params.has('auth_status') || params.has('auth_error')) {
       window.history.replaceState({}, '', window.location.pathname);
-      if (authError) {
-        const friendly =
-          authError === 'google_not_enabled'
-            ? 'Google sign-in is turned OFF in your cloud project (Authentication → Providers → Google). Turn it ON with the exact Redirect URL below.'
-            : authError;
-        setAuthNotice(friendly);
-        setSidebarSection('account');
-        setSidebarOpen(true);
-      } else if (authStatus === 'signed_in') {
-        showToast('Signed in with Google.');
-      }
     }
     void getSupabaseSession().then((session) => {
       if (!active) return;
       if (session.authenticated && session.user && session.accessToken) {
         setSupabaseUser(session.user);
         setSupabaseAccessToken(session.accessToken);
+      } else {
+        setSupabaseUser(null);
+        setSupabaseAccessToken(null);
       }
     });
     return () => {
       active = false;
     };
-  }, [showToast]);
+  }, []);
 
   // Load saved conversations from Supabase when Supabase Auth session is active
   useEffect(() => {
@@ -276,7 +314,7 @@ function NexoraApp() {
     let active = true;
     void listMemoryConversations(supabaseAccessToken, 40, 0)
       .then(({ items }) => {
-        if (!active || !items.length) return;
+        if (!active) return;
         const mapped: Conversation[] = items.map((row) => ({
           id: row.id,
           ownerId: supabaseUser.id,
@@ -287,8 +325,10 @@ function NexoraApp() {
           updatedAt: row.updated_at,
         }));
         setConversations((prev) => {
+          // Drop guest-owned placeholder entries once authenticated with Supabase
+          const cloudOnlyPrev = prev.filter((c) => c.ownerId !== 'guest');
           const byId = new Map<string, Conversation>();
-          for (const c of prev) byId.set(c.id, c);
+          for (const c of cloudOnlyPrev) byId.set(c.id, c);
           for (const c of mapped) {
             if (!byId.has(c.id) || Date.parse(c.updatedAt) >= Date.parse(byId.get(c.id)!.updatedAt)) {
               byId.set(c.id, c);
@@ -297,23 +337,30 @@ function NexoraApp() {
           return sortConversationsRecentFirst([...byId.values()]);
         });
       })
-      .catch(() => {});
+      .catch((err: unknown) => {
+        console.error(
+          '[NEXORA Chat] Failed to load Supabase conversations:',
+          err instanceof Error ? err.message : 'Unknown error',
+        );
+        showToast('Could not load saved cloud conversations right now.');
+      });
     return () => {
       active = false;
     };
-  }, [supabaseUser, supabaseAccessToken]);
+  }, [supabaseUser, supabaseAccessToken, showToast]);
 
   // Load initial guest or authenticated state
   useEffect(() => {
     const unsubscribe = subscribeAuthState(async (signedInUser) => {
       setUser(signedInUser);
-      setAuthReady(true);
 
       if (!signedInUser) {
         setPluginState(createEmptyPluginState());
-        const guestConvs = sortConversationsRecentFirst(loadGuestConversations());
-        setConversations(guestConvs);
-        setMessagesByConversation({});
+        if (!supabaseSignedInRef.current) {
+          const guestConvs = sortConversationsRecentFirst(loadGuestConversations());
+          setConversations(guestConvs);
+          setMessagesByConversation({});
+        }
         setPreferences(loadGuestPreferences());
         setMcpServers(loadGuestMcpServers());
         return;
@@ -356,54 +403,56 @@ function NexoraApp() {
   const handleSelectConversation = useCallback(
     async (convId: string) => {
       setActiveConversationId(convId);
-      if (user) {
+      if (persistencePlan.primaryReadStore === 'firebase' && user) {
         try {
           const msgs = await listConversationMessages(user.uid, convId);
           setMessagesByConversation((prev) => ({
             ...prev,
             [convId]: msgs.filter((m) => m.conversationId === convId),
           }));
-        } catch {
+        } catch (err) {
+          console.error(
+            '[NEXORA Chat] Failed to load Firebase messages:',
+            err instanceof Error ? err.message : 'Unknown error',
+          );
           showToast('Could not load conversation messages.');
+        }
+      } else if (persistencePlan.primaryReadStore === 'supabase' && supabaseAccessToken) {
+        try {
+          const { items } = await listMemoryConversationMessages(supabaseAccessToken, convId, 80, 0);
+          const restored: ChatMessage[] = items
+            .filter((r) => r.role === 'user' || r.role === 'assistant')
+            .map((r) => ({
+              id: r.id,
+              conversationId: r.conversation_id,
+              role: r.role === 'assistant' ? 'assistant' : 'user',
+              content: r.content,
+              createdAt: r.created_at,
+            }));
+          setMessagesByConversation((prev) => ({
+            ...prev,
+            [convId]: restored,
+          }));
+        } catch (err) {
+          console.error(
+            '[NEXORA Chat] Failed to load Supabase messages:',
+            err instanceof Error ? err.message : 'Unknown error',
+          );
+          showToast('Could not load cloud messages right now.');
+          setMessagesByConversation((prev) => ({
+            ...prev,
+            [convId]: prev[convId] || [],
+          }));
         }
       } else {
         const localMsgs = loadGuestMessages(convId);
-        if (localMsgs.length > 0) {
-          setMessagesByConversation((prev) => ({
-            ...prev,
-            [convId]: localMsgs,
-          }));
-        } else if (supabaseAccessToken) {
-          try {
-            const { items } = await listMemoryConversationMessages(supabaseAccessToken, convId, 80, 0);
-            const restored: ChatMessage[] = items
-              .filter((r) => r.role === 'user' || r.role === 'assistant')
-              .map((r) => ({
-                id: r.id,
-                conversationId: r.conversation_id,
-                role: r.role === 'assistant' ? 'assistant' : 'user',
-                content: r.content,
-                createdAt: r.created_at,
-              }));
-            setMessagesByConversation((prev) => ({
-              ...prev,
-              [convId]: restored,
-            }));
-          } catch {
-            setMessagesByConversation((prev) => ({
-              ...prev,
-              [convId]: [],
-            }));
-          }
-        } else {
-          setMessagesByConversation((prev) => ({
-            ...prev,
-            [convId]: localMsgs,
-          }));
-        }
+        setMessagesByConversation((prev) => ({
+          ...prev,
+          [convId]: localMsgs,
+        }));
       }
     },
-    [user, supabaseAccessToken, showToast],
+    [persistencePlan.primaryReadStore, user, supabaseAccessToken, showToast],
   );
 
   const activeMessages = useMemo(
@@ -476,6 +525,42 @@ function NexoraApp() {
               };
             });
           },
+          onMeta: (meta) => {
+            setMessagesByConversation((prev) => {
+              const list = prev[convId] || [];
+              return {
+                ...prev,
+                [convId]: list.map((m) =>
+                  m.id === assistantMsgId
+                    ? {
+                        ...m,
+                        responseMood: meta?.mood || undefined,
+                        multiBrainMeta: {
+                          mode: 'routed',
+                          route: 'auto',
+                          primaryProvider: 'nexora',
+                          synthesized: false,
+                          contributors: [],
+                          totalLatencyMs: 0,
+                          estimatedCostUsd: 0,
+                        },
+                      }
+                    : m,
+                ),
+              };
+            });
+          },
+          onVisuals: (items) => {
+            setMessagesByConversation((prev) => {
+              const list = prev[convId] || [];
+              return {
+                ...prev,
+                [convId]: list.map((m) =>
+                  m.id === assistantMsgId ? { ...m, referenceVisuals: items } : m,
+                ),
+              };
+            });
+          },
         });
         if (result.error) {
           streamError = result.error;
@@ -484,10 +569,17 @@ function NexoraApp() {
         if (err instanceof DOMException && err.name === 'AbortError') {
           // User stopped generation intentionally
         } else {
-          streamError =
-            err instanceof Error
-              ? err.message
-              : 'NEXORA AI could not reach the server. Please try again.';
+          const hasImageInTurn = Boolean(
+            historyForApi[historyForApi.length - 1]?.attachments?.some((a) =>
+              a.mimeType.startsWith('image/'),
+            ),
+          );
+          const rawMessage = err instanceof Error ? err.message : '';
+          streamError = rawMessage
+            ? scrubRouterErrorText(rawMessage)
+            : hasImageInTurn
+              ? FRIENDLY_IMAGE_ERROR
+              : FRIENDLY_CONNECTION_ERROR;
         }
       } finally {
         if (abortControllerRef.current === controller) {
@@ -529,15 +621,15 @@ function NexoraApp() {
             : c,
         );
         const sorted = sortConversationsRecentFirst(next);
-        if (!user) {
+        if (persistencePlan.useLocalStorage) {
           saveGuestConversations(sorted);
         }
         return sorted;
       });
 
-      if (!user) {
+      if (persistencePlan.useLocalStorage) {
         saveGuestMessages(convId, finalizedList);
-      } else if (!streamError && accumulated) {
+      } else if (persistencePlan.useFirebase && user && !streamError && accumulated) {
         try {
           await createConversationMessage(user.uid, convId, {
             id: assistantMsgId,
@@ -551,8 +643,12 @@ function NexoraApp() {
             messageCount: historyForApi.length + 1,
             ...(isFirstTurn ? { title: conversationTitle } : {}),
           });
-        } catch {
-          showToast('Reply received, but cloud sync failed.');
+        } catch (err) {
+          console.error(
+            '[NEXORA Chat] Failed to save assistant message to Firebase:',
+            err instanceof Error ? err.message : 'Unknown error',
+          );
+          showToast('Reply received, though saving this chat took a moment.');
         }
       }
     },
@@ -560,6 +656,8 @@ function NexoraApp() {
       preferences.customInstructions,
       preferences.displayName,
       preferences.responseStyle,
+      persistencePlan.useLocalStorage,
+      persistencePlan.useFirebase,
       user,
       supabaseAccessToken,
       showToast,
@@ -614,11 +712,18 @@ function NexoraApp() {
           height: payload.height,
           model: payload.model,
           provider: payload.provider,
+          source: payload.source || null,
+          license: payload.license || null,
+          photoUrl: payload.photoUrl || null,
+          fallbackFrom: payload.fallbackFrom || null,
+          fallbackNotice: payload.fallbackNotice || null,
+          isReferenceFallback: isFreePhoto,
           createdAt: now,
         };
 
         const captionText = isFreePhoto
-          ? `Free photo${payload.source ? ` (${payload.source}${payload.license ? ` · ${payload.license}` : ''})` : ''}: ${options.rawPrompt}`
+          ? payload.fallbackNotice ||
+            `Reference photo${payload.source ? ` (${payload.source}${payload.license ? ` · ${payload.license}` : ''})` : ''}: ${options.rawPrompt}`
           : `Generated image: ${options.rawPrompt}`;
 
         let finalized: ChatMessage[] = [];
@@ -640,7 +745,9 @@ function NexoraApp() {
           return { ...prev, [options.convId]: updated };
         });
 
-        const preview = createMessagePreview(`Image: ${options.rawPrompt}`);
+        const preview = createMessagePreview(
+          isFreePhoto ? `Reference: ${options.rawPrompt}` : `Image: ${options.rawPrompt}`,
+        );
         setConversations((prev) => {
           const next = prev.map((c) =>
             c.id === options.convId
@@ -653,19 +760,23 @@ function NexoraApp() {
               : c,
           );
           const sorted = sortConversationsRecentFirst(next);
-          if (!user) saveGuestConversations(sorted);
+          if (persistencePlan.useLocalStorage) saveGuestConversations(sorted);
           return sorted;
         });
 
-        if (!user) {
+        const imageCaption = isFreePhoto
+          ? `[Reference photo · ${generated.source || 'public archive'}] ${options.rawPrompt}`
+          : `[Generated ${generated.mode === 'edit' ? 'edited ' : ''}image · ${generated.style} · ${generated.aspectRatio}] ${options.rawPrompt}`;
+
+        if (persistencePlan.useLocalStorage) {
           saveGuestMessages(options.convId, finalized);
-        } else {
+        } else if (persistencePlan.useFirebase && user) {
           try {
             await createConversationMessage(user.uid, options.convId, {
               id: options.assistantMsgId,
               conversationId: options.convId,
               role: 'assistant',
-              content: `[Generated ${generated.mode === 'edit' ? 'edited ' : ''}image · ${generated.style} · ${generated.aspectRatio}] ${options.rawPrompt}`,
+              content: imageCaption,
               createdAt: now,
             });
             await saveGeneratedImageMetadata(user.uid, options.convId, generated);
@@ -674,13 +785,128 @@ function NexoraApp() {
               messageCount: options.totalMessagesCount,
               ...(options.isFirstTurn ? { title: options.conversationTitle } : {}),
             });
-          } catch {
-            showToast('Image created, but cloud metadata sync failed.');
+          } catch (err) {
+            console.error(
+              '[NEXORA Chat] Failed to save image message to Firebase:',
+              err instanceof Error ? err.message : 'Unknown error',
+            );
+            showToast('Image ready, though saving took a moment.');
+          }
+        } else if (persistencePlan.useSupabase && supabaseAccessToken) {
+          try {
+            await saveMemoryConversationMessage(supabaseAccessToken, options.convId, {
+              id: options.assistantMsgId,
+              role: 'assistant',
+              content: imageCaption,
+              title: options.isFirstTurn ? options.conversationTitle : undefined,
+              lastMessagePreview: preview,
+              modality: 'text',
+            });
+          } catch (err) {
+            console.error(
+              '[NEXORA Chat] Failed to save image message to Supabase:',
+              err instanceof Error ? err.message : 'Unknown error',
+            );
+            showToast('Image ready, though saving took a moment.');
           }
         }
       } catch (err) {
-        const message =
-          err instanceof Error ? err.message : 'Unable to generate image right now.';
+        const rawMessage = err instanceof Error ? err.message : '';
+        const message = rawMessage
+          ? scrubRouterErrorText(rawMessage)
+          : "I'm having a little trouble creating that image right now. Please try again in a moment.";
+        const isAborted = err instanceof DOMException && err.name === 'AbortError';
+        const isBlocked = /safety|policy|blocked|unsafe|invalid/i.test(message);
+
+        if (!isAborted && !isBlocked && !options.referenceImage && options.mode === 'generate') {
+          try {
+            const fallbackRes = await fetch('/api/photo/search', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                query: options.rawPrompt,
+                aspectRatio: options.aspectRatio,
+              }),
+            });
+            if (fallbackRes.ok) {
+              const photo = (await fallbackRes.json()) as {
+                data?: string;
+                mimeType?: string;
+                width?: number;
+                height?: number;
+                source?: string;
+                license?: string;
+                photoUrl?: string;
+              };
+              if (photo.data) {
+                const now = new Date().toISOString();
+                const mimeType = photo.mimeType || 'image/jpeg';
+                const sourceLabel = photo.source || 'public archive';
+                const licensePart = photo.license ? ` (${photo.license})` : '';
+                const fallbackNotice = `AI image generation is temporarily busy — showing a real reference photo from ${sourceLabel}${licensePart} instead.`;
+                const generated: GeneratedImagePayload = {
+                  id: createSafeId('img'),
+                  dataUrl: `data:${mimeType};base64,${photo.data}`,
+                  mimeType,
+                  prompt: options.rawPrompt,
+                  style: options.style,
+                  aspectRatio: options.aspectRatio,
+                  mode: 'generate',
+                  width: photo.width,
+                  height: photo.height,
+                  model: sourceLabel,
+                  provider: 'free_photo',
+                  source: photo.source || null,
+                  license: photo.license || null,
+                  photoUrl: photo.photoUrl || null,
+                  fallbackFrom: 'rate_limit',
+                  fallbackNotice,
+                  isReferenceFallback: true,
+                  createdAt: now,
+                };
+                let finalized: ChatMessage[] = [];
+                setMessagesByConversation((prev) => {
+                  const list = prev[options.convId] || [];
+                  const updated = list.map((m) =>
+                    m.id === options.assistantMsgId
+                      ? {
+                          ...m,
+                          content: fallbackNotice,
+                          generatedImage: generated,
+                          isGeneratingImage: false,
+                          isStreaming: false,
+                          error: undefined,
+                        }
+                      : m,
+                  );
+                  finalized = updated;
+                  return { ...prev, [options.convId]: updated };
+                });
+                if (persistencePlan.useLocalStorage) {
+                  saveGuestMessages(options.convId, finalized);
+                } else if (persistencePlan.useSupabase && supabaseAccessToken) {
+                  void saveMemoryConversationMessage(supabaseAccessToken, options.convId, {
+                    id: options.assistantMsgId,
+                    role: 'assistant',
+                    content: `[Reference photo · ${sourceLabel}] ${options.rawPrompt}`,
+                    title: options.isFirstTurn ? options.conversationTitle : undefined,
+                    lastMessagePreview: createMessagePreview(`Reference: ${options.rawPrompt}`),
+                    modality: 'text',
+                  }).catch((saveErr: unknown) => {
+                    console.error(
+                      '[NEXORA Chat] Failed to save fallback photo message to Supabase:',
+                      saveErr instanceof Error ? saveErr.message : 'Unknown error',
+                    );
+                  });
+                }
+                return;
+              }
+            }
+          } catch {
+            // Fall through to honest error state with Copy prompt + Try again
+          }
+        }
+
         setMessagesByConversation((prev) => {
           const list = prev[options.convId] || [];
           return {
@@ -701,8 +927,164 @@ function NexoraApp() {
         setIsStreaming(false);
       }
     },
-    [showToast, user, supabaseAccessToken],
+    [
+      showToast,
+      user,
+      supabaseAccessToken,
+      persistencePlan.useLocalStorage,
+      persistencePlan.useFirebase,
+      persistencePlan.useSupabase,
+    ],
   );
+
+  const runVideoEditFlow = useCallback(
+    async (options: {
+      convId: string;
+      assistantMsgId: string;
+      videoFile: File;
+      instruction: string;
+    }) => {
+      setIsStreaming(true);
+      const authHeaders: Record<string, string> = {};
+      if (supabaseAccessToken) {
+        authHeaders.Authorization = `Bearer ${supabaseAccessToken}`;
+      }
+
+      const patchJob = (patch: Partial<NonNullable<ChatMessage['videoEditJob']>>) => {
+        setMessagesByConversation((prev) => ({
+          ...prev,
+          [options.convId]: (prev[options.convId] || []).map((m) =>
+            m.id === options.assistantMsgId
+              ? {
+                  ...m,
+                  isStreaming: false,
+                  videoEditJob: {
+                    jobId: '',
+                    uploadId: '',
+                    originalName: options.videoFile.name,
+                    status: 'uploading',
+                    progress: 5,
+                    ...(m.videoEditJob || {}),
+                    ...patch,
+                  },
+                }
+              : m,
+          ),
+        }));
+      };
+
+      try {
+        patchJob({ status: 'uploading', progress: 10 });
+        const uploadRes = await fetch('/api/video/upload', {
+          method: 'POST',
+          headers: {
+            ...authHeaders,
+            'Content-Type': options.videoFile.type || 'video/mp4',
+            'X-File-Name': encodeURIComponent(options.videoFile.name || 'video.mp4'),
+          },
+          body: options.videoFile,
+        });
+        const uploadJson = (await uploadRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          upload?: { uploadId: string; originalName: string };
+        };
+        if (!uploadRes.ok || !uploadJson.upload?.uploadId) {
+          throw new Error(uploadJson.error || 'Video upload failed.');
+        }
+
+        patchJob({
+          uploadId: uploadJson.upload.uploadId,
+          status: 'planning',
+          progress: 20,
+        });
+
+        const editRes = await fetch('/api/video/edit', {
+          method: 'POST',
+          headers: { ...authHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            uploadId: uploadJson.upload.uploadId,
+            instruction: options.instruction,
+          }),
+        });
+        const editJson = (await editRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          job?: {
+            jobId: string;
+            uploadId: string;
+            originalName: string;
+            status: 'queued' | 'processing' | 'completed' | 'failed';
+            progress: number;
+            plannerUsed?: string;
+            plannerLabel?: string;
+            plannerNote?: string;
+            plan?: { title?: string; explanation?: string; operations?: string[] };
+            outputSizeBytes?: number;
+            downloadUrl?: string;
+            previewUrl?: string;
+            error?: string;
+          };
+        };
+        if (!editRes.ok || !editJson.job?.jobId) {
+          throw new Error(editJson.error || 'Could not start video rendering.');
+        }
+
+        const initial = editJson.job;
+        patchJob({
+          jobId: initial.jobId,
+          uploadId: initial.uploadId,
+          status: initial.status,
+          progress: Math.max(25, initial.progress),
+          plannerUsed: initial.plannerUsed,
+          plannerLabel: initial.plannerLabel,
+          plannerNote: initial.plannerNote,
+          planTitle: initial.plan?.title,
+          planExplanation: initial.plan?.explanation,
+          operations: initial.plan?.operations,
+          outputSizeBytes: initial.outputSizeBytes,
+          downloadUrl: initial.downloadUrl,
+          previewUrl: initial.previewUrl,
+          error: initial.error,
+        });
+
+        let active = initial.status === 'queued' || initial.status === 'processing';
+        let polls = 0;
+        while (active && polls < 180) {
+          polls += 1;
+          await new Promise((r) => setTimeout(r, 900));
+          const pollRes = await fetch(`/api/video/jobs/${encodeURIComponent(initial.jobId)}`, {
+            headers: authHeaders,
+          });
+          if (!pollRes.ok) continue;
+          const pollJson = (await pollRes.json().catch(() => ({}))) as {
+            job?: typeof initial;
+          };
+          const j = pollJson.job;
+          if (!j) continue;
+          patchJob({
+            status: j.status,
+            progress: j.progress,
+            outputSizeBytes: j.outputSizeBytes,
+            downloadUrl: j.downloadUrl,
+            previewUrl: j.previewUrl,
+            error: j.error,
+          });
+          active = j.status === 'queued' || j.status === 'processing';
+        }
+      } catch (err) {
+        patchJob({
+          status: 'failed',
+          progress: 0,
+          error: err instanceof Error ? err.message : 'Video editing failed.',
+        });
+      } finally {
+        setIsStreaming(false);
+      }
+    },
+    [supabaseAccessToken],
+  );
+
 
   const handleSend = useCallback(async () => {
     const trimmed = inputValue.trim();
@@ -716,22 +1098,25 @@ function NexoraApp() {
       : conversations.find((c) => c.id === convId)?.title || 'Conversation';
 
     const priorMsgs = isNew ? [] : selectConversationMessages(messagesByConversation, convId);
+    const attachedVideo = attachments.find((a) => a.mimeType.startsWith('video/') && a.rawFile);
     const attachedImage = attachments.find((a) => a.mimeType.startsWith('image/') && a.data);
     const recentGenerated = [...priorMsgs].reverse().find((m) => m.generatedImage?.dataUrl)?.generatedImage;
 
-    // Intelligent request routing (chat vs vision vs image_generate vs image_edit)
+    // Intelligent request routing (video_edit vs chat vs vision vs image_generate vs image_edit)
+    const isVideoEditTask = Boolean(attachedVideo?.rawFile);
     const decision = routeUserRequest({
       text: trimmed,
       hasImageAttachment: Boolean(attachedImage),
       hasRecentGeneratedImage: Boolean(recentGenerated),
     });
-    const isImageTask = decision.task === 'image_generate' || decision.task === 'image_edit';
+    const isImageTask =
+      !isVideoEditTask && (decision.task === 'image_generate' || decision.task === 'image_edit');
 
     const userMessage: ChatMessage = {
       id: createSafeId('msg'),
       conversationId: convId,
       role: 'user',
-      content: trimmed,
+      content: trimmed || (isVideoEditTask ? 'Edit this video cinematically.' : ''),
       createdAt: now,
       attachments: attachments.length > 0 ? attachments : undefined,
     };
@@ -743,9 +1128,18 @@ function NexoraApp() {
       role: 'assistant',
       content: '',
       createdAt: now,
-      isStreaming: !isImageTask,
+      isStreaming: !isImageTask && !isVideoEditTask,
       isGeneratingImage: isImageTask,
       imagePrompt: isImageTask ? trimmed : undefined,
+      videoEditJob: isVideoEditTask
+        ? {
+            jobId: '',
+            uploadId: '',
+            originalName: attachedVideo!.name,
+            status: 'uploading',
+            progress: 5,
+          }
+        : undefined,
     };
 
     const historyForApi = [...priorMsgs, userMessage];
@@ -759,7 +1153,7 @@ function NexoraApp() {
       [convId]: nextList,
     }));
 
-    const ownerId = user?.uid || 'guest';
+    const ownerId = user?.uid || supabaseUser?.id || 'guest';
     const preview = createMessagePreview(trimmed || attachments[0]?.name || '');
 
     if (isNew) {
@@ -774,18 +1168,39 @@ function NexoraApp() {
       };
       setConversations((prev) => {
         const sorted = sortConversationsRecentFirst([newConv, ...prev]);
-        if (!user) saveGuestConversations(sorted);
+        if (persistencePlan.useLocalStorage) saveGuestConversations(sorted);
         return sorted;
       });
-      if (user) {
+      if (persistencePlan.useFirebase && user) {
         try {
           await createUserConversation(user.uid, newConv);
           await createConversationMessage(user.uid, convId, userMessage);
-        } catch {
+        } catch (err) {
+          console.error(
+            '[NEXORA Chat] Failed to save new conversation to Firebase:',
+            err instanceof Error ? err.message : 'Unknown error',
+          );
           showToast('Could not save conversation to cloud.');
         }
-      } else {
+      } else if (persistencePlan.useLocalStorage) {
         saveGuestMessages(convId, nextList);
+      } else if (persistencePlan.useSupabase && supabaseAccessToken && (isImageTask || isVideoEditTask)) {
+        try {
+          await saveMemoryConversationMessage(supabaseAccessToken, convId, {
+            id: userMessage.id,
+            role: 'user',
+            content: userMessage.content,
+            title,
+            lastMessagePreview: preview,
+            modality: 'text',
+          });
+        } catch (err) {
+          console.error(
+            '[NEXORA Chat] Failed to save new conversation to Supabase:',
+            err instanceof Error ? err.message : 'Unknown error',
+          );
+          showToast('Could not save conversation to cloud.');
+        }
       }
     } else {
       setConversations((prev) => {
@@ -795,22 +1210,53 @@ function NexoraApp() {
             : c,
         );
         const sorted = sortConversationsRecentFirst(next);
-        if (!user) saveGuestConversations(sorted);
+        if (persistencePlan.useLocalStorage) saveGuestConversations(sorted);
         return sorted;
       });
-      if (user) {
+      if (persistencePlan.useFirebase && user) {
         try {
           await createConversationMessage(user.uid, convId, userMessage);
           await updateUserConversationMeta(user.uid, convId, {
             lastMessagePreview: preview,
             messageCount: historyForApi.length,
           });
-        } catch {
+        } catch (err) {
+          console.error(
+            '[NEXORA Chat] Failed to sync user message to Firebase:',
+            err instanceof Error ? err.message : 'Unknown error',
+          );
           showToast('Could not sync message to cloud.');
         }
-      } else {
+      } else if (persistencePlan.useLocalStorage) {
         saveGuestMessages(convId, nextList);
+      } else if (persistencePlan.useSupabase && supabaseAccessToken && (isImageTask || isVideoEditTask)) {
+        try {
+          await saveMemoryConversationMessage(supabaseAccessToken, convId, {
+            id: userMessage.id,
+            role: 'user',
+            content: userMessage.content,
+            title,
+            lastMessagePreview: preview,
+            modality: 'text',
+          });
+        } catch (err) {
+          console.error(
+            '[NEXORA Chat] Failed to sync user message to Supabase:',
+            err instanceof Error ? err.message : 'Unknown error',
+          );
+          showToast('Could not sync message to cloud.');
+        }
       }
+    }
+
+    if (isVideoEditTask && attachedVideo?.rawFile) {
+      await runVideoEditFlow({
+        convId,
+        assistantMsgId,
+        videoFile: attachedVideo.rawFile,
+        instruction: trimmed || 'Make this video cinematic with smooth fade transitions and enhanced quality.',
+      });
+      return;
     }
 
     if (isImageTask) {
@@ -853,8 +1299,14 @@ function NexoraApp() {
     inputValue,
     isStreaming,
     messagesByConversation,
+    runVideoEditFlow,
     streamAssistantReply,
     user,
+    supabaseUser,
+    supabaseAccessToken,
+    persistencePlan.useLocalStorage,
+    persistencePlan.useFirebase,
+    persistencePlan.useSupabase,
     showToast,
   ]);
 
@@ -981,25 +1433,33 @@ function NexoraApp() {
       setConversations((prev) => {
         const next = prev.map((c) => (c.id === id ? { ...c, title: newTitle, updatedAt: now } : c));
         const sorted = sortConversationsRecentFirst(next);
-        if (!user) saveGuestConversations(sorted);
+        if (persistencePlan.useLocalStorage) saveGuestConversations(sorted);
         return sorted;
       });
-      if (user) {
+      if (persistencePlan.useFirebase && user) {
         try {
           await renameUserConversation(user.uid, id, newTitle);
-        } catch {
+        } catch (err) {
+          console.error(
+            '[NEXORA Chat] Failed to rename conversation in Firebase:',
+            err instanceof Error ? err.message : 'Unknown error',
+          );
           showToast('Could not rename conversation.');
         }
       }
-      if (supabaseAccessToken) {
+      if (persistencePlan.useSupabase && supabaseAccessToken) {
         try {
           await renameMemoryConversation(supabaseAccessToken, id, newTitle);
-        } catch {
+        } catch (err) {
+          console.error(
+            '[NEXORA Chat] Failed to rename conversation in Supabase:',
+            err instanceof Error ? err.message : 'Unknown error',
+          );
           showToast('Renamed locally; cloud sync will retry next time.');
         }
       }
     },
-    [user, supabaseAccessToken, showToast],
+    [persistencePlan.useLocalStorage, persistencePlan.useFirebase, persistencePlan.useSupabase, user, supabaseAccessToken, showToast],
   );
 
   const requestDeleteConversation = useCallback(
@@ -1013,7 +1473,7 @@ function NexoraApp() {
           setConfirmDialog(null);
           setConversations((prev) => {
             const next = prev.filter((c) => c.id !== conversation.id);
-            if (!user) saveGuestConversations(next);
+            if (persistencePlan.useLocalStorage) saveGuestConversations(next);
             return next;
           });
           setMessagesByConversation((prev) => {
@@ -1024,59 +1484,62 @@ function NexoraApp() {
           if (activeConversationId === conversation.id) {
             setActiveConversationId(null);
           }
-          if (user) {
+          if (persistencePlan.useFirebase && user) {
             try {
               await deleteUserConversation(user.uid, conversation.id);
-            } catch {
+            } catch (err) {
+              console.error(
+                '[NEXORA Chat] Failed to delete conversation in Firebase:',
+                err instanceof Error ? err.message : 'Unknown error',
+              );
               showToast('Could not delete conversation from cloud.');
             }
-          } else {
+          }
+          if (persistencePlan.useLocalStorage) {
             deleteGuestMessages(conversation.id);
           }
-          if (supabaseAccessToken) {
+          if (persistencePlan.useSupabase && supabaseAccessToken) {
             try {
               await deleteMemoryConversation(supabaseAccessToken, conversation.id);
-            } catch {
+            } catch (err) {
+              console.error(
+                '[NEXORA Chat] Failed to delete conversation in Supabase:',
+                err instanceof Error ? err.message : 'Unknown error',
+              );
               showToast('Removed locally; cloud delete did not complete.');
             }
           }
         },
       });
     },
-    [activeConversationId, user, supabaseAccessToken, showToast],
+    [activeConversationId, persistencePlan.useLocalStorage, persistencePlan.useFirebase, persistencePlan.useSupabase, user, supabaseAccessToken, showToast],
   );
 
-  // Account auth handlers
-  const handleSignIn = useCallback(async () => {
-    setIsSigningIn(true);
-    setAuthNotice(null);
-    try {
-      const res = await signInWithGoogle();
-      if (res.idToken) {
-        const bridged = await exchangeGoogleIdTokenForSession(res.idToken).catch(() => null);
-        if (bridged?.authenticated && bridged.user && bridged.accessToken) {
-          setSupabaseUser(bridged.user);
-          setSupabaseAccessToken(bridged.accessToken);
-        }
-      }
-      showToast('Signed in to NEXORA AI.');
-    } catch {
-      setAuthNotice('Sign-in was cancelled or blocked. Allow pop-ups and try again.');
-    } finally {
-      setIsSigningIn(false);
-    }
-  }, [showToast]);
+  // Unified Supabase logout handler
 
-  const handleSignOut = useCallback(async () => {
+  const handleLogout = useCallback(async () => {
     try {
-      await signOutAccount();
+      await signOutSupabaseAccount(supabaseAccessToken);
+    } finally {
+      if (user) {
+        await signOutAccount().catch(() => {});
+      }
+      setSupabaseUser(null);
+      setSupabaseAccessToken(null);
+      setConversations([]);
+      setMessagesByConversation({});
       setActiveConversationId(null);
       setPluginState(createEmptyPluginState());
-      showToast('Signed out.');
-    } catch {
-      showToast('Could not sign out right now.');
+      setSidebarOpen(false);
+      setSkyOpen(false);
+      setSkyInitialCommand(null);
+      setLiveOpen(false);
+      setSidebarSection('history');
+      if (window.location.search) {
+        window.history.replaceState({}, '', window.location.pathname);
+      }
     }
-  }, [showToast]);
+  }, [supabaseAccessToken, user]);
 
   // Real Google Workspace plugins (Gmail, Calendar, Drive, Docs, Sheets, Tasks, Contacts)
   const loadPluginData = useCallback(async (id: WorkspacePluginId, token: string) => {
@@ -1161,49 +1624,21 @@ function NexoraApp() {
       if (!def) return;
       setPluginState((prev) => ({
         ...prev,
-        [id]: { ...prev[id], busy: true, error: null },
+        [id]: {
+          ...prev[id],
+          connected: false,
+          busy: false,
+          error: 'Google sign-in is disabled. NEXORA AI uses Phone Number + OTP authentication only.',
+        },
       }));
-      try {
-        const scopesToRequest = new Set<string>(def.requestScopes);
-        for (const p of PLUGIN_CATALOG) {
-          if (pluginState[p.id].connected) {
-            for (const s of p.requestScopes) scopesToRequest.add(s);
-          }
-        }
-        const result = await signInWithGoogle({ scopes: Array.from(scopesToRequest) });
-        if (!result.accessToken) {
-          throw new Error('Authorization did not return an access token.');
-        }
-        await loadPluginData(id, result.accessToken);
-      } catch {
-        setPluginState((prev) => ({
-          ...prev,
-          [id]: {
-            ...prev[id],
-            connected: false,
-            busy: false,
-            error: `${def.name} authorization was cancelled or denied.`,
-          },
-        }));
-      }
     },
-    [loadPluginData, pluginState],
+    [],
   );
 
   const handleConnectAllPlugins = useCallback(async () => {
-    setConnectingAllPlugins(true);
-    try {
-      const result = await signInWithGoogle({ scopes: [...ALL_WORKSPACE_SCOPES] });
-      if (!result.accessToken) {
-        throw new Error('Authorization did not return an access token.');
-      }
-      await Promise.all(PLUGIN_CATALOG.map((def) => loadPluginData(def.id, result.accessToken!)));
-    } catch {
-      showToast('Google Workspace authorization was cancelled or denied.');
-    } finally {
-      setConnectingAllPlugins(false);
-    }
-  }, [loadPluginData, showToast]);
+    setConnectingAllPlugins(false);
+    showToast('Google sign-in is disabled in this app.');
+  }, [showToast]);
 
   const handleRefreshPlugin = useCallback(
     (id: WorkspacePluginId) => {
@@ -1373,20 +1808,6 @@ function NexoraApp() {
 
   const isHomeEmpty = activeMessages.length === 0;
 
-  if (!authReady) {
-    return (
-      <div className="nexora-backdrop flex h-full w-full flex-col items-center justify-center gap-4">
-        <NexoraBrandMark size={44} className="opacity-95" />
-        <span
-          className="text-xs font-medium tracking-[0.26em] text-[#D28B96]"
-          style={{ fontFamily: 'var(--font-display)' }}
-        >
-          NEXORA AI
-        </span>
-      </div>
-    );
-  }
-
   return (
     <div className="nexora-backdrop relative flex h-[100dvh] w-full flex-col overflow-hidden">
       {/* Minimal translucent burgundy glass top header */}
@@ -1458,8 +1879,10 @@ function NexoraApp() {
           />
         )}
 
+        <MissionStatusStrip supabaseAccessToken={supabaseAccessToken} />
+
         {webSearchEnabled && (
-          <div className="flex justify-center pb-1">
+          <div className="flex flex-wrap justify-center gap-1.5 pb-1">
             <button
               type="button"
               onClick={() => setWebSearchEnabled(false)}
@@ -1513,10 +1936,6 @@ function NexoraApp() {
         onRenameConversation={handleRenameConversation}
         onDeleteConversation={requestDeleteConversation}
         user={user}
-        authNotice={authNotice}
-        isSigningIn={isSigningIn}
-        onSignIn={() => void handleSignIn()}
-        onSignOut={() => void handleSignOut()}
         preferences={preferences}
         onSavePreferences={handleSavePreferences}
         onRequestConfirm={setConfirmDialog}
@@ -1528,6 +1947,7 @@ function NexoraApp() {
           setSupabaseAccessToken(nextToken);
         }}
         onOpenSkyWorkspace={() => setSkyOpen(true)}
+        onLogout={() => void handleLogout()}
       />
 
       {/* Dedicated Full-Screen NEXORA SKY Universal Voice Assistant */}
@@ -1536,9 +1956,14 @@ function NexoraApp() {
           <SkyWorkspace
             supabaseAccessToken={supabaseAccessToken}
             preferredLanguageHint={preferences.customInstructions}
-            onBackToChat={() => setSkyOpen(false)}
+            initialCommand={skyInitialCommand}
+            onBackToChat={() => {
+              setSkyOpen(false);
+              setSkyInitialCommand(null);
+            }}
             onOpenSettings={() => {
               setSkyOpen(false);
+              setSkyInitialCommand(null);
               setSidebarSection('settings');
               setSidebarOpen(true);
             }}
@@ -1546,10 +1971,20 @@ function NexoraApp() {
         </div>
       )}
 
+      <OfflineIndicator />
+
       {/* Dedicated Full-Screen 3D LIVE Voice Experience */}
       <LiveVoiceModal
         open={liveOpen}
         voiceName={preferences.voiceName}
+        supabaseAccessToken={supabaseAccessToken}
+        isFirebaseSignedIn={Boolean(user)}
+        onVoiceChange={(providerVoiceId) => {
+          handleSavePreferences({
+            ...preferences,
+            voiceName: providerVoiceId,
+          });
+        }}
         onClose={() => setLiveOpen(false)}
       />
 

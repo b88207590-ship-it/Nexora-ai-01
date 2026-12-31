@@ -325,6 +325,42 @@ async function readOpenAiSseStream(
     }
   }
 
+  // Flush any trailing SSE line received without a final newline
+  if (buffer.trim()) {
+    const line = buffer.trim();
+    if (line.startsWith('data:')) {
+      const payloadStr = line.slice(5).trim();
+      if (payloadStr && payloadStr !== '[DONE]') {
+        try {
+          const parsed = JSON.parse(payloadStr) as {
+            choices?: Array<{ delta?: { content?: string | Array<{ type?: string; text?: string }> } }>;
+            usage?: { prompt_tokens?: number; completion_tokens?: number };
+          };
+          const deltaContent = parsed.choices?.[0]?.delta?.content;
+          if (typeof deltaContent === 'string' && deltaContent) {
+            outputText += deltaContent;
+            callbacks.onDelta(deltaContent);
+          } else if (Array.isArray(deltaContent)) {
+            for (const part of deltaContent) {
+              if (part?.type === 'text' && typeof part.text === 'string' && part.text) {
+                outputText += part.text;
+                callbacks.onDelta(part.text);
+              }
+            }
+          }
+          if (parsed.usage) {
+            usage = {
+              inputTokens: Number(parsed.usage.prompt_tokens) || 0,
+              outputTokens: Number(parsed.usage.completion_tokens) || 0,
+            };
+          }
+        } catch {
+          // Ignore incomplete final frame
+        }
+      }
+    }
+  }
+
   return { outputText, usage };
 }
 
@@ -411,6 +447,36 @@ export const claudeAdapter: ProviderAdapter = {
           }
           if (evt.type === 'message_delta' && evt.usage?.output_tokens) {
             outputTokens = Number(evt.usage.output_tokens) || 0;
+          }
+        }
+      }
+
+      // Flush any trailing SSE line received without a final newline
+      if (buffer.trim()) {
+        const line = buffer.trim();
+        if (line.startsWith('data:')) {
+          const payloadStr = line.slice(5).trim();
+          if (payloadStr) {
+            try {
+              const evt = JSON.parse(payloadStr) as {
+                type?: string;
+                delta?: { type?: string; text?: string };
+                usage?: { output_tokens?: number };
+              };
+              if (
+                evt.type === 'content_block_delta' &&
+                evt.delta?.type === 'text_delta' &&
+                evt.delta.text
+              ) {
+                outputText += evt.delta.text;
+                callbacks.onDelta(evt.delta.text);
+              }
+              if (evt.type === 'message_delta' && evt.usage?.output_tokens) {
+                outputTokens = Number(evt.usage.output_tokens) || 0;
+              }
+            } catch {
+              // Ignore incomplete final frame
+            }
           }
         }
       }
@@ -641,35 +707,58 @@ export const geminiAdapter: ProviderAdapter = {
     const interactionInput = isSinglePlainText
       ? recent[0].content.slice(0, 16_000) || ' '
       : buildGeminiInteractionInput(recent);
-    const thinkingLevel = request.responseStyle === 'detailed' ? 'medium' : 'minimal';
+    const supportsMinimalThinking =
+      model.includes('flash-lite') || model.includes('helium');
+    const thinkingLevel =
+      request.responseStyle === 'detailed'
+        ? 'medium'
+        : supportsMinimalThinking
+          ? 'minimal'
+          : 'low';
+    const { signal, cleanup, isTimeout } = combineAbortSignals(request.signal, CHAT_TIMEOUT_MS);
     let outputText = '';
     try {
-      const stream = await client.interactions.create({
-        model,
-        input: interactionInput as never,
-        system_instruction: request.systemInstruction,
-        generation_config: {
-          thinking_level: thinkingLevel,
+      const generationConfig =
+        model.startsWith('gemini-2.5') ? undefined : { thinking_level: thinkingLevel };
+      const stream = await client.interactions.create(
+        {
+          model,
+          input: interactionInput as never,
+          system_instruction: request.systemInstruction,
+          ...(generationConfig ? { generation_config: generationConfig as never } : {}),
+          stream: true,
+          store: false,
+        },
+        {
+          timeout: CHAT_TIMEOUT_MS,
+          maxRetries: 0,
+          signal,
         } as never,
-        stream: true,
-        store: false,
-      });
+      );
 
       let streamErrorMessage = '';
       for await (const event of stream) {
-        if (request.signal?.aborted) break;
+        if (signal.aborted) break;
         const ev = event as {
           event_type?: string;
           delta?: { type?: string; text?: string };
           error?: { message?: string };
           interaction?: { status?: string };
         };
-        if (ev.event_type === 'step.delta' && ev.delta?.type === 'text' && ev.delta.text) {
+        if (
+          (ev.event_type === 'step.delta' || ev.event_type === 'content.delta') &&
+          ev.delta?.type === 'text' &&
+          ev.delta.text
+        ) {
           outputText += ev.delta.text;
           callbacks.onDelta(ev.delta.text);
         } else if (ev.event_type === 'error' || ev.event_type === 'interaction.failed') {
           streamErrorMessage = ev.error?.message || 'Upstream stream ended with an error.';
         }
+      }
+
+      if (isTimeout() && !outputText) {
+        throw new ProviderRequestError('Provider request timed out.', { kind: 'timeout' });
       }
 
       if (streamErrorMessage && !request.signal?.aborted) {
@@ -687,26 +776,40 @@ export const geminiAdapter: ProviderAdapter = {
         },
       };
     } catch (err) {
+      if (isTimeout()) {
+        throw new ProviderRequestError('Provider request timed out.', { kind: 'timeout' });
+      }
       const status =
         typeof (err as { status?: unknown })?.status === 'number'
           ? (err as { status: number }).status
           : undefined;
       const raw = err instanceof Error ? err.message : String(err);
       const kind = classifyProviderError(status, raw);
+      console.warn(`[NEXORA Gemini] model=${model} status=${status ?? 'none'} kind=${kind}`);
       throw new ProviderRequestError(raw, { status, kind });
+    } finally {
+      cleanup();
     }
   },
 
   async testConnection({ apiKey, model }) {
     const startedAt = Date.now();
+    const { signal, cleanup, isTimeout } = combineAbortSignals(undefined, TEST_TIMEOUT_MS);
     try {
       const client = getGeminiClient(apiKey);
-      const interaction = await client.interactions.create({
-        model,
-        input: 'Reply with OK.',
-        generation_config: { thinking_level: 'minimal' } as never,
-        store: false,
-      });
+      const interaction = await client.interactions.create(
+        {
+          model,
+          input: 'Reply with OK.',
+          generation_config: { thinking_level: 'minimal' } as never,
+          store: false,
+        },
+        {
+          timeout: TEST_TIMEOUT_MS,
+          maxRetries: 0,
+          signal,
+        } as never,
+      );
       if (!interaction) {
         return { ok: false, error: 'No response returned.', kind: 'transient' };
       }
@@ -720,13 +823,15 @@ export const geminiAdapter: ProviderAdapter = {
         typeof (err as { status?: unknown })?.status === 'number'
           ? (err as { status: number }).status
           : undefined;
-      const raw = err instanceof Error ? err.message : String(err);
+      const raw = isTimeout() ? 'Connection timed out.' : err instanceof Error ? err.message : String(err);
       return {
         ok: false,
         error: raw.slice(0, 180),
-        kind: classifyProviderError(status, raw),
+        kind: isTimeout() ? 'timeout' : classifyProviderError(status, raw),
         status,
       };
+    } finally {
+      cleanup();
     }
   },
 };

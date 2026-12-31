@@ -29,7 +29,6 @@ import type {
   WorkingMemoryBundle,
 } from './types.ts';
 
-export const DEFAULT_SUPABASE_URL = 'https://jhvjozhlbglduqwvfpbv.supabase.co';
 export const EMBEDDING_MODEL = 'gemini-embedding-2';
 export const EMBEDDING_DIMENSIONS = 768;
 export const MEMORY_TABLES = [
@@ -55,14 +54,14 @@ export function resolveSupabaseBaseUrl(): string {
   const raw = (
     process.env.SUPABASE_URL ||
     process.env.VITE_SUPABASE_URL ||
-    DEFAULT_SUPABASE_URL
+    ''
   ).trim();
-  const cleaned = (raw || DEFAULT_SUPABASE_URL)
+  if (!raw) return '';
+  return raw
     .replace(/\/+$/, '')
     .replace(/\/functions\/v1\/ai-router$/i, '')
     .replace(/\/functions\/v1$/i, '')
     .replace(/\/+$/, '');
-  return cleaned;
 }
 
 function getSupabasePublicKey(): string {
@@ -158,6 +157,7 @@ export async function verifySupabaseUserToken(
   }
 
   const baseUrl = resolveSupabaseBaseUrl();
+  if (!baseUrl) return null;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
@@ -201,6 +201,9 @@ async function supabaseUserFetch<T>(
     return { ok: false, status: 503, error: 'Supabase memory backend is not configured.' };
   }
   const baseUrl = resolveSupabaseBaseUrl();
+  if (!baseUrl) {
+    return { ok: false, status: 503, error: 'Supabase URL is not configured (set SUPABASE_URL or VITE_SUPABASE_URL).' };
+  }
   const headers: Record<string, string> = {
     apikey: apiKey,
     // Always forward the verified user JWT so PostgreSQL RLS enforces auth.uid() = user_id

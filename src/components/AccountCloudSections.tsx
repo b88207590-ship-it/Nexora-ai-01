@@ -160,7 +160,7 @@ export function AccountCloudSections({
               <div className="max-h-36 overflow-y-auto nexora-scroll space-y-1 rounded-xl border border-[#702B40]/50 bg-[#1D1015]/55 p-2 text-[10px]">
                 {historyMissingTables.length > 0 ? (
                   <p className="text-[#D28B96]/90 leading-snug">
-                    Profile &amp; login history tables are not created yet. Run the latest unified SQL migration to enable full login history logging.
+                    Login history is not available yet.
                   </p>
                 ) : loginHistory.length === 0 ? (
                   <p className="text-[#D28B96]/80">No login events recorded yet.</p>

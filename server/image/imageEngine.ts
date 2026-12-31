@@ -339,8 +339,7 @@ export function classifyImageError(raw: unknown, explicitStatus?: number): Class
       httpStatus: 429,
       retryable: false,
       needsPaidKey: true,
-      message:
-        'Image generation requires a billing-enabled API key in Settings > Secrets (the current free-tier key has 0 image quota).',
+      message: "I'm unable to create a custom image right now. Please try again shortly.",
     };
   }
 
@@ -353,8 +352,7 @@ export function classifyImageError(raw: unknown, explicitStatus?: number): Class
       httpStatus: 402,
       retryable: false,
       needsPaidKey: true,
-      message:
-        'Image generation credits are exhausted for this provider account. Please add credits to your provider billing account or attach a billing-enabled key in Settings > Secrets.',
+      message: "I'm unable to create a custom image right now. Please try again shortly.",
     };
   }
 
@@ -364,8 +362,7 @@ export function classifyImageError(raw: unknown, explicitStatus?: number): Class
       httpStatus: statusFromErr === 403 ? 403 : 401,
       retryable: false,
       needsPaidKey: false,
-      message:
-        'Image generation service authentication failed. Verify the configured API key in Settings > Secrets.',
+      message: "I'm unable to create a custom image right now. Please try again shortly.",
     };
   }
 
@@ -379,7 +376,7 @@ export function classifyImageError(raw: unknown, explicitStatus?: number): Class
       httpStatus: statusFromErr === 410 ? 410 : 404,
       retryable: false,
       needsPaidKey: false,
-      message: 'The selected image generation model is currently unavailable for this account.',
+      message: "I'm unable to create a custom image right now. Please try again shortly.",
     };
   }
 
@@ -401,8 +398,8 @@ export function classifyImageError(raw: unknown, explicitStatus?: number): Class
       retryable: !isDaily,
       needsPaidKey: isDaily,
       message: isDaily
-        ? 'Daily image generation quota has been reached. Try again later or upgrade billing in Settings > Secrets.'
-        : 'Image generation is temporarily rate-limited. Please wait a moment and try again.',
+        ? "I've reached my image creation limit for now. Please try again later."
+        : 'Image creation is temporarily busy. Please wait a moment and try again.',
     };
   }
 

@@ -12,6 +12,10 @@ import {
   type ProviderId,
   type RouterChatRequest,
 } from './types.ts';
+import {
+  hasImageAttachments,
+  isModelVisionCapable,
+} from '../vision/visualResponseEngine.ts';
 
 export interface RouteStreamCallbacks {
   onDelta: (text: string) => void;
@@ -46,7 +50,7 @@ export interface RecoveryCheckResult {
 
 /**
  * Centralized NEXORA AI Multi-Provider Auto Router.
- * - Default priority: 1. OpenAI (ChatGPT) -> 2. Anthropic Claude -> 3. Google Gemini.
+ * - Default priority: 1. Anthropic Claude -> 2. OpenAI (ChatGPT) -> 3. Google Gemini.
  * - Automatically fails over on quota/billing exhaustion, rate limits, invalid keys,
  *   permission errors, unsupported models, HTTP 5xx, network errors, or timeouts BEFORE
  *   any output bytes reach the user.
@@ -74,7 +78,15 @@ export class MultiBrainRouter {
     request: RouterChatRequest,
     callbacks: RouteStreamCallbacks,
   ): Promise<RouteStreamOutcome | RouteStreamFailure> {
-    const candidates = this.state.getCandidateOrder();
+    const requiresVision = hasImageAttachments(request.messages);
+    const allCandidates = this.state.getCandidateOrder();
+    const candidates = requiresVision
+      ? allCandidates.filter((providerId) => {
+          const cfg = this.state.getConfig(providerId);
+          const modelMeta = PROVIDER_DEFINITIONS[providerId].models.find((m) => m.id === cfg.model);
+          return isModelVisionCapable(providerId, cfg.model, modelMeta?.supportsVision);
+        })
+      : allCandidates;
     const attempted: ProviderId[] = [];
     const transientFailures: ProviderId[] = [];
 
@@ -84,8 +96,9 @@ export class MultiBrainRouter {
         code: 'all_unavailable',
         canRetry: true,
         attempted,
-        message:
-          'NEXORA AI is temporarily unavailable because no AI providers are currently ready. Please try again shortly or check Provider Settings.',
+        message: requiresVision
+          ? "I couldn't analyze that image properly. Could you try uploading it again?"
+          : "I'm having a little trouble responding. Please try again in a moment. 😊",
       };
     }
 
@@ -207,7 +220,7 @@ export class MultiBrainRouter {
           canRetry: true,
           attempted,
           message:
-            'NEXORA AI response was interrupted mid-stream. Tap retry to regenerate safely.',
+            "I lost track halfway through that reply. Please tap Retry and I'll try again! 😊",
         };
       }
       if (res.status === 'stop') {
@@ -247,7 +260,7 @@ export class MultiBrainRouter {
             canRetry: true,
             attempted,
             message:
-              'NEXORA AI response was interrupted mid-stream. Tap retry to regenerate safely.',
+              "I lost track halfway through that reply. Please tap Retry and I'll try again! 😊",
           };
         }
       }
@@ -258,8 +271,7 @@ export class MultiBrainRouter {
       code: 'all_unavailable',
       canRetry: true,
       attempted,
-      message:
-        'NEXORA AI could not reach an available response service right now. Please try again in a moment.',
+      message: "I'm having a little trouble responding. Please try again in a moment. 😊",
     };
   }
 

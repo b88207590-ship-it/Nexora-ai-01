@@ -64,12 +64,12 @@ export const ALLOWED_APP_IDS: ReadonlySet<string> = new Set([
 
 const SENSITIVE_INTENT_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
   {
-    pattern: /\b(send\s+(?:an?\s+)?email|send\s+(?:this\s+)?message|reply\s+all|whatsapp\s+send|dm\s+someone)\b/i,
+    pattern: /\b(send\s+(?:an?\s+)?email|send\s+(?:this\s+)?message|reply\s+all|whatsapp\s+send|dm\s+someone|send\s+(?:a\s+)?dm|instagram\s+(?:dm|message|reply|comment))\b/i,
     reason: 'Sending an email or message requires your explicit confirmation.',
   },
   {
-    pattern: /\b(post\s+to|publish\s+(?:a\s+)?post|tweet|upload\s+publicly|share\s+on\s+(?:instagram|facebook|linkedin|x))\b/i,
-    reason: 'Publishing publicly on social media requires your explicit confirmation.',
+    pattern: /\b(post\s+to|publish\s+(?:a\s+)?post|tweet|upload\s+publicly|share\s+on\s+(?:instagram|facebook|linkedin|x)|post\s+(?:a\s+)?reel|delete\s+(?:this\s+)?(?:post|reel|story|message|chat))\b/i,
+    reason: 'Publishing publicly or deleting content requires your explicit confirmation.',
   },
   {
     pattern: /\b(buy|purchase|checkout|place\s+order|pay\s+now|transfer\s+money|send\s+money|upi\s+pay|wire\s+transfer)\b/i,

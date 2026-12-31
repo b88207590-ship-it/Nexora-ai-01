@@ -112,6 +112,30 @@ export function AdminUsersOverviewCard() {
               {overview.counts.image_generations ?? '—'}
             </p>
           </div>
+          <div className="rounded-xl border border-[#D28B96]/15 bg-[#1D1015]/45 px-2.5 py-1.5">
+            <p className="text-[#D28B96]/80">Summaries</p>
+            <p className="text-xs font-semibold text-[#F1DDE0] tabular-nums">
+              {overview.counts.conversation_summaries ?? '—'}
+            </p>
+          </div>
+          <div className="rounded-xl border border-[#D28B96]/15 bg-[#1D1015]/45 px-2.5 py-1.5">
+            <p className="text-[#D28B96]/80">Embeddings</p>
+            <p className="text-xs font-semibold text-[#F1DDE0] tabular-nums">
+              {overview.counts.memory_embeddings ?? '—'}
+            </p>
+          </div>
+          <div className="rounded-xl border border-[#D28B96]/15 bg-[#1D1015]/45 px-2.5 py-1.5">
+            <p className="text-[#D28B96]/80">Projects</p>
+            <p className="text-xs font-semibold text-[#F1DDE0] tabular-nums">
+              {overview.counts.project_memory ?? '—'}
+            </p>
+          </div>
+          <div className="rounded-xl border border-[#D28B96]/15 bg-[#1D1015]/45 px-2.5 py-1.5">
+            <p className="text-[#D28B96]/80">Knowledge</p>
+            <p className="text-xs font-semibold text-[#F1DDE0] tabular-nums">
+              {overview.counts.knowledge_base ?? '—'}
+            </p>
+          </div>
         </div>
       )}
 

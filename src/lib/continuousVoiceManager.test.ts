@@ -339,3 +339,84 @@ test('SKY OFF (stop) immediately overrides everything, cancels timers, and ignor
   assert.equal(instances.length, 1);
   assert.deepEqual(received, []);
 });
+
+test('recovers cleanly on microphone devicechange and exposes accurate diagnostics', () => {
+  const timers = new FakeTimers();
+  const instances: FakeSpeechRecognition[] = [];
+  const received: string[] = [];
+  let clock = 10000;
+
+  const manager = new ContinuousVoiceManager({
+    createRecognition: () => {
+      const inst = new FakeSpeechRecognition();
+      instances.push(inst);
+      return inst;
+    },
+    getLanguage: () => 'en-IN',
+    onFinalCommand: (cmd) => received.push(cmd),
+    timers,
+    now: () => clock,
+  });
+
+  manager.start();
+  instances[0].emitFinal('Open YouTube', 0);
+  clock += 300;
+  instances[0].emitFinal('open youtube', 1); // duplicate suppressed
+  clock += 500;
+  manager.handleDeviceChange();
+
+  assert.equal(instances.length, 2);
+  assert.equal(instances[0].aborted, true);
+  assert.equal(manager.isListening(), true);
+
+  instances[1].emitError('audio-capture');
+  instances[1].disconnect();
+  timers.flushAll();
+  assert.equal(instances.length, 3);
+
+  instances[2].emitFinal('Search Telugu songs', 0);
+  assert.deepEqual(received, ['Open YouTube', 'Search Telugu songs']);
+
+  const diag = manager.getDiagnostics();
+  assert.equal(diag.deviceChanges, 1);
+  assert.equal(diag.recoverableErrors, 1);
+  assert.equal(diag.restarts, 2);
+  assert.equal(diag.finalsDelivered, 2);
+  assert.equal(diag.duplicatesSuppressed, 1);
+  assert.equal(diag.listening, true);
+});
+
+test('handles 20 consecutive voice commands reliably with zero duplicate instances', () => {
+  const timers = new FakeTimers();
+  const instances: FakeSpeechRecognition[] = [];
+  const received: string[] = [];
+  let clock = 20000;
+
+  const manager = new ContinuousVoiceManager({
+    createRecognition: () => {
+      const inst = new FakeSpeechRecognition();
+      instances.push(inst);
+      return inst;
+    },
+    getLanguage: () => 'en-IN',
+    onFinalCommand: (cmd) => received.push(cmd),
+    timers,
+    now: () => clock,
+  });
+
+  manager.start();
+  for (let i = 0; i < 20; i++) {
+    clock += 1200;
+    const cmd = `Command ${i + 1}`;
+    const cur = instances[instances.length - 1];
+    cur.emitFinal(cmd, i);
+    if (i % 5 === 4) {
+      cur.disconnect();
+      timers.flushAll();
+    }
+  }
+
+  assert.equal(received.length, 20);
+  assert.equal(manager.getDiagnostics().finalsDelivered, 20);
+  assert.equal(manager.isListening(), true);
+});

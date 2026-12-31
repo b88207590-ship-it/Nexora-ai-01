@@ -1,0 +1,81 @@
+<Window x:Class="NexoraSky.WindowsCompanion.OrbitCursorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        Width="260"
+        Height="96">
+    <Grid IsHitTestVisible="False">
+        <!-- Orbit Halo -->
+        <Ellipse x:Name="OrbitRing"
+                 Width="46"
+                 Height="46"
+                 HorizontalAlignment="Left"
+                 VerticalAlignment="Top"
+                 Margin="4,4,0,0"
+                 Stroke="#D28B96"
+                 StrokeThickness="1.8"
+                 StrokeDashArray="4 2"
+                 Fill="#26A64C61"
+                 RenderTransformOrigin="0.5,0.5">
+            <Ellipse.RenderTransform>
+                <RotateTransform x:Name="RingRotate" Angle="0"/>
+            </Ellipse.RenderTransform>
+        </Ellipse>
+
+        <!-- Click Ripple Ring -->
+        <Ellipse x:Name="RippleRing"
+                 Width="16"
+                 Height="16"
+                 HorizontalAlignment="Left"
+                 VerticalAlignment="Top"
+                 Margin="19,19,0,0"
+                 Stroke="#F1DDE0"
+                 StrokeThickness="2"
+                 Opacity="0"
+                 RenderTransformOrigin="0.5,0.5">
+            <Ellipse.RenderTransform>
+                <ScaleTransform x:Name="RippleScale" ScaleX="1" ScaleY="1"/>
+            </Ellipse.RenderTransform>
+        </Ellipse>
+
+        <!-- Rose-Gold/Burgundy Pointer Arrow -->
+        <Path HorizontalAlignment="Left"
+              VerticalAlignment="Top"
+              Margin="13,13,0,0"
+              Data="M 0,0 L 18,9.8 L 9.2,12.2 L 6.4,21 L 0,0 Z"
+              Fill="#421B29"
+              Stroke="#F1DDE0"
+              StrokeThickness="1.8"
+              StrokeLineJoin="Round">
+            <Path.Effect>
+                <DropShadowEffect Color="#D28B96" BlurRadius="12" ShadowDepth="0" Opacity="0.85"/>
+            </Path.Effect>
+        </Path>
+
+        <!-- Glassmorphic State Pill -->
+        <Border HorizontalAlignment="Left"
+                VerticalAlignment="Top"
+                Margin="40,26,0,0"
+                CornerRadius="12"
+                Background="#E81D1015"
+                BorderBrush="#99D28B96"
+                BorderThickness="1"
+                Padding="10,4">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Ellipse x:Name="StateDot" Width="6" Height="6" Fill="#D28B96" Margin="0,0,6,0"/>
+                <TextBlock x:Name="StateLabel"
+                           Text="NEXORA ORBIT · Listening"
+                           Foreground="#F1DDE0"
+                           FontSize="11"
+                           FontWeight="SemiBold"
+                           TextTrimming="CharacterEllipsis"
+                           MaxWidth="180"/>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

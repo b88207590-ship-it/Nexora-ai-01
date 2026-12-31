@@ -359,9 +359,14 @@ export async function searchFreeWatermarkFreePhoto(params: {
   aspectRatio: ImageAspectRatio;
   excludeUrls?: string[];
   signal?: AbortSignal;
+  skipAiRewrite?: boolean;
 }): Promise<FreePhotoResult | null> {
-  const translated = await translatePromptWithGeminiStream(params.query, 'search', params.signal);
-  const queryUsed = translated.text
+  const isAscii = !/[^\x00-\x7F]/.test(params.query);
+  const rawUsed =
+    params.skipAiRewrite && isAscii
+      ? params.query
+      : (await translatePromptWithGeminiStream(params.query, 'search', params.signal)).text;
+  let queryUsed = rawUsed
     .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -370,17 +375,30 @@ export async function searchFreeWatermarkFreePhoto(params: {
     return null;
   }
 
-  let candidates: CandidatePhoto[] = [];
-  try {
-    candidates = await fetchOpenverseCandidates(queryUsed, params.signal);
-  } catch {
-    candidates = [];
-  }
-  if (candidates.length === 0) {
+  const attemptSearch = async (q: string): Promise<CandidatePhoto[]> => {
+    let found: CandidatePhoto[] = [];
     try {
-      candidates = await fetchWikimediaCandidates(queryUsed, params.signal);
+      found = await fetchOpenverseCandidates(q, params.signal);
     } catch {
-      candidates = [];
+      found = [];
+    }
+    if (found.length === 0) {
+      try {
+        found = await fetchWikimediaCandidates(q, params.signal);
+      } catch {
+        found = [];
+      }
+    }
+    return found;
+  };
+
+  let candidates = await attemptSearch(queryUsed);
+  if (candidates.length === 0) {
+    const words = queryUsed.split(' ').filter(Boolean);
+    if (words.length > 2) {
+      const shorter = words.slice(0, 2).join(' ');
+      candidates = await attemptSearch(shorter);
+      if (candidates.length > 0) queryUsed = shorter;
     }
   }
   if (candidates.length === 0) return null;
@@ -427,3 +445,139 @@ export async function searchFreeWatermarkFreePhoto(params: {
 
   return null;
 }
+
+export interface ReferenceVisualItem {
+  url: string;
+  title: string;
+  source: string;
+  license: string;
+  notice: string;
+  width: number;
+  height: number;
+}
+
+/**
+ * Retrieves up to `limit` real, HTTPS, watermark-free reference photographs
+ * from Openverse / Wikimedia Commons for educational or technical chat answers.
+ * Never invents URLs and fails silently to `[]` if unreachable.
+ */
+const TELUGU_VISUAL_GLOSSARY: Array<[RegExp, string]> = [
+  [/చార్మినార్/g, 'Charminar Hyderabad'],
+  [/హైదరాబాద్/g, 'Hyderabad India'],
+  [/తిరుపతి/g, 'Tirupati temple'],
+  [/అరకు/g, 'Araku Valley'],
+  [/గోల్కొండ/g, 'Golconda Fort'],
+  [/తాజ్\s*మహల్/g, 'Taj Mahal'],
+  [/పిరమిడ్/g, 'Egyptian pyramid'],
+  [/సూర్యమండలం/g, 'Solar system planets'],
+  [/గ్రహం/g, 'planet space'],
+  [/బ్లాక్\s*హోల్/g, 'black hole astronomy'],
+  [/గుండె/g, 'human heart anatomy'],
+  [/మెదడు/g, 'human brain anatomy'],
+  [/ఊపిరితిత్తులు/g, 'human lungs anatomy'],
+  [/బిర్యానీ/g, 'Hyderabadi biryani'],
+  [/దోశ/g, 'masala dosa'],
+  [/ఇడ్లీ/g, 'idli south indian food'],
+  [/జలపాతం/g, 'waterfall nature'],
+  [/పర్వతం/g, 'mountain peak'],
+  [/అగ్నిపర్వతం/g, 'volcano eruption'],
+  [/రాకెట్/g, 'space rocket launch'],
+  [/విమానం/g, 'commercial airplane'],
+  [/రైలు/g, 'train railway'],
+  [/పులి/g, 'tiger wildlife'],
+  [/సింహం/g, 'lion wildlife'],
+  [/ఏనుగు/g, 'elephant wildlife'],
+  [/సముద్రం/g, 'ocean sea waves'],
+  [/నది/g, 'river landscape'],
+  [/దేవాలయం/g, 'Indian temple architecture'],
+  [/కోట/g, 'historic fort'],
+  [/యోగా/g, 'yoga pose'],
+  [/సౌరశక్తి/g, 'solar panel energy'],
+];
+
+function extractFallbackAsciiQuery(rawQuery: string): string {
+  for (const [pattern, english] of TELUGU_VISUAL_GLOSSARY) {
+    if (pattern.test(rawQuery)) return english;
+  }
+  const asciiOnly = rawQuery
+    .replace(/[^\x20-\x7E]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return asciiOnly.length >= 3 ? asciiOnly.slice(0, 60) : '';
+}
+
+export async function searchReferenceVisualGallery(params: {
+  query: string;
+  limit?: number;
+  signal?: AbortSignal;
+}): Promise<ReferenceVisualItem[]> {
+  const maxItems = Math.max(1, Math.min(3, params.limit ?? 3));
+  const rawQuery = params.query.trim().slice(0, 80);
+  if (!rawQuery) return [];
+
+  let queryUsed = rawQuery;
+  if (/[^\x00-\x7F]/.test(rawQuery)) {
+    const fallbackAscii = extractFallbackAsciiQuery(rawQuery);
+    const translated = await translatePromptWithGeminiStream(rawQuery, 'search', params.signal).catch(
+      () => ({ text: '' }),
+    );
+    const translatedClean = translated.text.trim().slice(0, 60);
+    if (translatedClean && !/[\u0C00-\u0C7F]/.test(translatedClean)) {
+      queryUsed = translatedClean;
+    } else if (fallbackAscii) {
+      queryUsed = fallbackAscii;
+    } else {
+      return [];
+    }
+  }
+
+  const sanitized = queryUsed
+    .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60);
+  if (!sanitized) return [];
+
+  let candidates: CandidatePhoto[] = [];
+  try {
+    candidates = await fetchWikimediaCandidates(sanitized, params.signal);
+  } catch {
+    candidates = [];
+  }
+  if (candidates.length < maxItems) {
+    try {
+      const more = await fetchOpenverseCandidates(sanitized, params.signal);
+      candidates = [...candidates, ...more];
+    } catch {
+      // Keep Wikimedia results if Openverse times out
+    }
+  }
+
+  const seenUrls = new Set<string>();
+  const out: ReferenceVisualItem[] = [];
+  for (const c of candidates) {
+    if (out.length >= maxItems) break;
+    if (!c.url || seenUrls.has(c.url) || isBlockedPhotoUrl(c.url)) continue;
+    // Skip obviously messy/generic filenames
+    const cleanTitle = c.title
+      .replace(/\.(jpg|jpeg|png|webp)$/i, '')
+      .replace(/[_-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 110);
+    if (!cleanTitle) continue;
+    seenUrls.add(c.url);
+    out.push({
+      url: c.url,
+      title: cleanTitle,
+      source: c.source,
+      license: c.license,
+      notice: `Reference photograph from ${c.source}${c.license ? ` (${c.license})` : ''}`,
+      width: c.width,
+      height: c.height,
+    });
+  }
+
+  return out;
+}
+

@@ -6,3 +6,5 @@ pillow>=10.0.0
 # Optional persistent desktop voice capture (--voice / NEXORA_SKY_VOICE=1):
 # SpeechRecognition>=3.10.0
 # pyaudio>=0.2.14
+# Optional Windows system tray icon (--tray / NEXORA_SKY_TRAY=1):
+# pystray>=0.19.5

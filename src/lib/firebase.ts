@@ -1,9 +1,7 @@
 import { initializeApp } from 'firebase/app';
 import {
   getAuth,
-  GoogleAuthProvider,
   onAuthStateChanged,
-  signInWithPopup,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -12,9 +10,9 @@ import {
   deleteDoc,
   doc,
   getDoc,
-  getDocFromServer,
   getDocs,
   getFirestore,
+  initializeFirestore,
   limit,
   orderBy,
   query,
@@ -42,9 +40,26 @@ const FIRESTORE_DB_ID =
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const db = getFirestore(app, FIRESTORE_DB_ID);
+
+function createFirestoreInstance() {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalAutoDetectLongPolling: true,
+        ignoreUndefinedProperties: true,
+      },
+      FIRESTORE_DB_ID,
+    );
+  } catch {
+    return getFirestore(app, FIRESTORE_DB_ID);
+  }
+}
+
+export const db = createFirestoreInstance();
 
 export const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
+export const GMAIL_MODIFY_SCOPE = 'https://www.googleapis.com/auth/gmail.modify';
 export const CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.events.readonly';
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 export const DOCS_SCOPE = 'https://www.googleapis.com/auth/documents.readonly';
@@ -54,6 +69,7 @@ export const CONTACTS_SCOPE = 'https://www.googleapis.com/auth/contacts.readonly
 
 export const ALL_WORKSPACE_SCOPES = [
   GMAIL_SCOPE,
+  GMAIL_MODIFY_SCOPE,
   CALENDAR_SCOPE,
   DRIVE_SCOPE,
   DOCS_SCOPE,
@@ -65,7 +81,6 @@ export const ALL_WORKSPACE_SCOPES = [
 // In-memory access token cache — never persisted to localStorage or sessionStorage
 let cachedAccessToken: string | null = null;
 let grantedScopes: Set<string> = new Set();
-let isSigningIn = false;
 
 export enum OperationType {
   CREATE = 'create',
@@ -116,17 +131,6 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('NEXORA AI cloud storage is currently offline.');
-    }
-  }
-}
-void testConnection();
-
 export function getInMemoryAccessToken(): string | null {
   return cachedAccessToken;
 }
@@ -157,47 +161,12 @@ export function subscribeAuthState(
       onReady(null, null);
       return;
     }
-    if (!isSigningIn && !cachedAccessToken) {
+    if (!cachedAccessToken) {
       onReady(user, null);
       return;
     }
     onReady(user, cachedAccessToken);
   });
-}
-
-export async function signInWithGoogle(options?: {
-  scopes?: string[];
-  includeGmail?: boolean;
-  includeCalendar?: boolean;
-}): Promise<{ user: User; accessToken: string | null; idToken: string | null; scopes: string[] }> {
-  const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
-  const requestedSet = new Set<string>(options?.scopes || []);
-  if (options?.includeGmail) requestedSet.add(GMAIL_SCOPE);
-  if (options?.includeCalendar) requestedSet.add(CALENDAR_SCOPE);
-  const requested = Array.from(requestedSet);
-
-  for (const scope of requested) {
-    provider.addScope(scope);
-  }
-
-  try {
-    isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (credential?.accessToken) {
-      cachedAccessToken = credential.accessToken;
-      for (const s of requested) grantedScopes.add(s);
-    }
-    return {
-      user: result.user,
-      accessToken: cachedAccessToken,
-      idToken: credential?.idToken || null,
-      scopes: Array.from(grantedScopes),
-    };
-  } finally {
-    isSigningIn = false;
-  }
 }
 
 export async function signOutAccount(): Promise<void> {

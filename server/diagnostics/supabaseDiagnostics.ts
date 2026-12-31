@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import {
-  DEFAULT_SUPABASE_URL,
   resolveSupabaseBaseUrl,
   verifySupabaseUserToken,
 } from '../memory/supabaseMemoryStore.ts';
@@ -174,15 +173,12 @@ function safeJsonParse(raw: string): unknown {
 
 export function buildEnvSummary(): SupabaseEnvSummary {
   const supabaseUrl = resolveSupabaseBaseUrl();
-  const explicitUrl = Boolean(
-    (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim(),
-  );
   const pubKey = getPublicKey();
   const srvKey = getServerKey();
 
   return {
-    supabaseUrl: supabaseUrl || DEFAULT_SUPABASE_URL,
-    usingDefaultUrl: !explicitUrl,
+    supabaseUrl,
+    usingDefaultUrl: false,
     hasPublishableKey: Boolean(pubKey),
     hasServerKey: Boolean(srvKey),
     serverKeyType: classifyKey(srvKey, 'server') as SupabaseEnvSummary['serverKeyType'],
@@ -589,8 +585,8 @@ export async function runSupabaseDiagnostics(options?: {
             ? `Supabase Auth is reachable and user session is verified.`
             : `Supabase Auth API is reachable, but the frontend is NOT signed into Supabase Auth (it currently uses Firebase Auth).`,
           details: {
+            phoneEnabled: Boolean(authExt.phone),
             emailEnabled: Boolean(authExt.email),
-            googleEnabled: Boolean(authExt.google),
             anonymousEnabled: Boolean(authExt.anonymous_users),
             activeSession: activeUser,
             callerVerified: Boolean(callerUser),

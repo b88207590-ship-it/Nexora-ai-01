@@ -1,0 +1,75 @@
+<Window x:Class="NexoraSky.WindowsCompanion.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="NEXORA SKY Windows Companion"
+        Width="420"
+        Height="310"
+        Background="#1D1015"
+        ResizeMode="CanMinimize"
+        WindowStartupLocation="CenterScreen">
+    <Grid Margin="20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <TextBlock Text="NEXORA SKY · WINDOWS AGENT"
+                   Foreground="#D28B96"
+                   FontSize="12"
+                   FontWeight="Bold"
+                   Margin="0,0,0,14"/>
+
+        <StackPanel Grid.Row="1" Margin="0,0,0,10">
+            <TextBlock Text="Server WebSocket URL" Foreground="#F1DDE0" FontSize="11" Margin="0,0,0,4"/>
+            <TextBox x:Name="WsUrlBox"
+                     Text="wss://your-nexora-app/api/sky/ws"
+                     Background="#421B29"
+                     Foreground="#F1DDE0"
+                     BorderBrush="#702B40"
+                     Padding="8,6"/>
+        </StackPanel>
+
+        <StackPanel Grid.Row="2" Margin="0,0,0,14">
+            <TextBlock Text="Device Pairing Token" Foreground="#F1DDE0" FontSize="11" Margin="0,0,0,4"/>
+            <PasswordBox x:Name="TokenBox"
+                         Background="#421B29"
+                         Foreground="#F1DDE0"
+                         BorderBrush="#702B40"
+                         Padding="8,6"/>
+        </StackPanel>
+
+        <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,0,0,14">
+            <Button x:Name="StartBtn"
+                    Content="SKY ON · Start Cursor"
+                    Click="OnStartClick"
+                    Background="#702B40"
+                    Foreground="#F1DDE0"
+                    BorderBrush="#A64C61"
+                    Padding="14,8"
+                    Margin="0,0,10,0"/>
+            <Button x:Name="StopBtn"
+                    Content="SKY OFF"
+                    Click="OnStopClick"
+                    Background="#421B29"
+                    Foreground="#D28B96"
+                    BorderBrush="#702B40"
+                    Padding="14,8"/>
+        </StackPanel>
+
+        <Border Grid.Row="4"
+                Background="#421B29"
+                BorderBrush="#702B40"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="12">
+            <TextBlock x:Name="StatusText"
+                       Text="Idle · Enter your pairing token and press SKY ON."
+                       Foreground="#F1DDE0"
+                       FontSize="12"
+                       TextWrapping="Wrap"/>
+        </Border>
+    </Grid>
+</Window>

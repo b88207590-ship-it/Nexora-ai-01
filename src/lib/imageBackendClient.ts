@@ -22,6 +22,8 @@ export interface BackendJobImageItem {
   license?: string | null;
   photoUrl?: string | null;
   queryUsed?: string | null;
+  fallbackFrom?: string | null;
+  fallbackNotice?: string | null;
 }
 
 export interface BackendImageJob {
@@ -55,6 +57,8 @@ export interface BackendImageJob {
     license?: string | null;
     photoUrl?: string | null;
     queryUsed?: string | null;
+    fallbackFrom?: string | null;
+    fallbackNotice?: string | null;
   } | null;
   error_code?: string | null;
   error_message?: string | null;

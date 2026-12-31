@@ -69,7 +69,47 @@ export interface ContinuousVoiceManagerOptions {
   timers?: TimerAdapter;
 }
 
+export interface VoiceDiagnostics {
+  enabled: boolean;
+  listening: boolean;
+  pausedForTts: boolean;
+  fatalError: boolean;
+  activeInstanceId: number;
+  retryAttempt: number;
+  restarts: number;
+  recoverableErrors: number;
+  deviceChanges: number;
+  finalsDelivered: number;
+  duplicatesSuppressed: number;
+  lastErrorCode: string | null;
+  lastErrorMessage: string | null;
+  lastFinalAt: number | null;
+  lastRecoveryAt: number | null;
+}
+
 const FATAL_ERRORS = new Set(['not-allowed', 'service-not-allowed']);
+
+function describeRecognitionError(code: string): string {
+  switch (code) {
+    case 'no-speech':
+      return 'No speech detected — continuing to listen.';
+    case 'audio-capture':
+      return 'Microphone stream interrupted — recovering audio input.';
+    case 'network':
+      return 'Speech recognition network drop — retrying automatically.';
+    case 'aborted':
+      return 'Recognition stream reset by browser — restarting listener.';
+    case 'not-allowed':
+    case 'service-not-allowed':
+      return 'Microphone permission denied. Allow microphone access and tap SKY ON again.';
+    case 'unsupported':
+      return 'Voice recognition is unavailable in this browser. Use Chrome, Edge, or Safari.';
+    case 'start-failed':
+      return 'Speech engine failed to start — retrying.';
+    default:
+      return `Speech recognition error (${code}) — retrying.`;
+  }
+}
 
 export class ContinuousVoiceManager {
   private readonly opts: Required<
@@ -94,6 +134,13 @@ export class ContinuousVoiceManager {
   private lastFinalNormalized = '';
   private lastFinalAt = 0;
   private lastErrorCode: string | null = null;
+  private lastErrorMessage: string | null = null;
+  private restarts = 0;
+  private recoverableErrors = 0;
+  private deviceChanges = 0;
+  private finalsDelivered = 0;
+  private duplicatesSuppressed = 0;
+  private lastRecoveryAt: number | null = null;
 
   constructor(options: ContinuousVoiceManagerOptions) {
     this.opts = {
@@ -130,6 +177,43 @@ export class ContinuousVoiceManager {
     return this.retryAttempt;
   }
 
+  public getDiagnostics(): VoiceDiagnostics {
+    return {
+      enabled: this.enabled,
+      listening: this.listening,
+      pausedForTts: this.pausedForTts,
+      fatalError: this.fatalError,
+      activeInstanceId: this.activeInstanceId,
+      retryAttempt: this.retryAttempt,
+      restarts: this.restarts,
+      recoverableErrors: this.recoverableErrors,
+      deviceChanges: this.deviceChanges,
+      finalsDelivered: this.finalsDelivered,
+      duplicatesSuppressed: this.duplicatesSuppressed,
+      lastErrorCode: this.lastErrorCode,
+      lastErrorMessage: this.lastErrorMessage,
+      lastFinalAt: this.lastFinalAt > 0 ? this.lastFinalAt : null,
+      lastRecoveryAt: this.lastRecoveryAt,
+    };
+  }
+
+  /**
+   * Called when audio input hardware changes (Bluetooth headset connect/disconnect,
+   * USB mic plugged/unplugged). Cleanly replaces any stale recognition session.
+   */
+  public handleDeviceChange(): void {
+    this.deviceChanges += 1;
+    if (!this.enabled || this.pausedForTts || this.fatalError) return;
+    this.lastRecoveryAt = this.opts.now();
+    this.lastErrorCode = 'device-change';
+    this.lastErrorMessage = 'Microphone device changed — rebinding audio session.';
+    this.clearRestartTimer();
+    this.teardownRecognition(true);
+    this.setListening(false);
+    this.restarts += 1;
+    this.ensureAlive();
+  }
+
   /**
    * Enable continuous voice listening (SKY ON). Safe to call idempotently.
    */
@@ -138,6 +222,7 @@ export class ContinuousVoiceManager {
     this.pausedForTts = false;
     this.fatalError = false;
     this.lastErrorCode = null;
+    this.lastErrorMessage = null;
     this.retryAttempt = 0;
     return this.ensureAlive();
   }
@@ -153,6 +238,7 @@ export class ContinuousVoiceManager {
     this.fatalError = false;
     this.retryAttempt = 0;
     this.lastErrorCode = null;
+    this.lastErrorMessage = null;
     this.lastProcessedIndex = -1;
     this.lastFinalNormalized = '';
     this.lastFinalAt = 0;
@@ -235,11 +321,10 @@ export class ContinuousVoiceManager {
     if (!rec) {
       this.fatalError = true;
       this.enabled = false;
+      this.lastErrorCode = 'unsupported';
+      this.lastErrorMessage = describeRecognitionError('unsupported');
       this.setListening(false);
-      this.opts.onFatalError?.(
-        'unsupported',
-        'Voice recognition is unavailable in this browser. Use Chrome, Edge, or Safari.',
-      );
+      this.opts.onFatalError?.('unsupported', this.lastErrorMessage);
       return false;
     }
 
@@ -278,10 +363,15 @@ export class ContinuousVoiceManager {
           if (i <= this.lastProcessedIndex) continue;
           this.lastProcessedIndex = i;
           const cleaned = txt.trim();
-          if (cleaned && !this.isDuplicateFinal(cleaned)) {
-            this.recordFinal(cleaned);
-            this.opts.onInterim?.('');
-            this.opts.onFinalCommand(cleaned);
+          if (cleaned) {
+            if (this.isDuplicateFinal(cleaned)) {
+              this.duplicatesSuppressed += 1;
+            } else {
+              this.recordFinal(cleaned);
+              this.finalsDelivered += 1;
+              this.opts.onInterim?.('');
+              this.opts.onFinalCommand(cleaned);
+            }
           }
         } else {
           interim += ` ${txt}`;
@@ -297,6 +387,7 @@ export class ContinuousVoiceManager {
       if (!this.isCurrentSession(myId)) return;
       const err = (event?.error || 'unknown').toLowerCase();
       this.lastErrorCode = err;
+      this.lastErrorMessage = describeRecognitionError(err);
 
       if (FATAL_ERRORS.has(err)) {
         this.enabled = false;
@@ -305,14 +396,13 @@ export class ContinuousVoiceManager {
         this.teardownRecognition(true);
         this.setListening(false);
         this.opts.onInterim?.('');
-        this.opts.onFatalError?.(
-          err,
-          'Microphone permission denied. Allow microphone access and tap SKY ON again.',
-        );
+        this.opts.onFatalError?.(err, this.lastErrorMessage);
         return;
       }
 
       // Recoverable errors (no-speech, aborted, network, audio-capture, etc.)
+      this.recoverableErrors += 1;
+      this.lastRecoveryAt = this.opts.now();
       const delayMs = this.computeRetryDelayMs(err);
       this.opts.onRecoverableError?.(err, delayMs);
     };
@@ -394,6 +484,8 @@ export class ContinuousVoiceManager {
       this.restartTimer = null;
       if (!this.enabled || this.pausedForTts || this.fatalError) return;
       if (this.recognition || this.starting) return;
+      this.restarts += 1;
+      this.lastRecoveryAt = this.opts.now();
       this.startSession();
     }, delayMs);
   }
@@ -439,6 +531,14 @@ export class ContinuousVoiceManager {
   }
 }
 
+export function getVoiceAudioConstraints(): MediaTrackConstraints {
+  return {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+  };
+}
+
 export function getBrowserSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   if (typeof window === 'undefined') return null;
   const w = window as unknown as {
@@ -446,4 +546,21 @@ export function getBrowserSpeechRecognitionCtor(): SpeechRecognitionCtor | null 
     webkitSpeechRecognition?: SpeechRecognitionCtor;
   };
   return w.SpeechRecognition || w.webkitSpeechRecognition || null;
+}
+
+/**
+ * Attaches a safe `devicechange` listener to recover when microphones switch
+ * (e.g., Bluetooth headset disconnect/reconnect). Returns a cleanup callback.
+ */
+export function attachDeviceChangeListener(manager: ContinuousVoiceManager): () => void {
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.addEventListener) {
+    return () => {};
+  }
+  const handler = () => {
+    manager.handleDeviceChange();
+  };
+  navigator.mediaDevices.addEventListener('devicechange', handler);
+  return () => {
+    navigator.mediaDevices.removeEventListener('devicechange', handler);
+  };
 }

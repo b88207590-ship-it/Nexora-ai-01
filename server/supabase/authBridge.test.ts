@@ -1,29 +1,45 @@
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
 import { describe, it } from 'node:test';
 import {
   extractAuthError,
-  generatePkcePair,
+  maskPhoneNumber,
+  normalizeOtpCode,
+  normalizePhoneNumber,
   parseCookieValue,
 } from './authBridge.ts';
 
-describe('supabase authBridge helpers', () => {
-  it('generates valid S256 PKCE verifier, challenge, and CSRF state', () => {
-    const pair = generatePkcePair();
-    assert.ok(pair.verifier.length >= 32);
-    assert.ok(pair.state.length >= 16);
-    const expected = crypto.createHash('sha256').update(pair.verifier).digest('base64url');
-    assert.equal(pair.challenge, expected);
+describe('supabase authBridge Phone OTP helpers', () => {
+  it('normalizes Indian and international phone numbers to E.164 format', () => {
+    assert.equal(normalizePhoneNumber('9876543210'), '+919876543210');
+    assert.equal(normalizePhoneNumber('098765 43210'), '+919876543210');
+    assert.equal(normalizePhoneNumber('+91 98765-43210'), '+919876543210');
+    assert.equal(normalizePhoneNumber('+1 (415) 555-2671'), '+14155552671');
+    assert.equal(normalizePhoneNumber('12345'), '');
+    assert.equal(normalizePhoneNumber('not-a-phone'), '');
+    assert.equal(normalizePhoneNumber(''), '');
+  });
+
+  it('validates numeric OTP codes of 4 to 8 digits', () => {
+    assert.equal(normalizeOtpCode('123456'), '123456');
+    assert.equal(normalizeOtpCode(' 0042 '), '0042');
+    assert.equal(normalizeOtpCode('123'), '');
+    assert.equal(normalizeOtpCode('123456789'), '');
+    assert.equal(normalizeOtpCode('12ab56'), '');
+  });
+
+  it('masks E.164 phone numbers cleanly for fallback display', () => {
+    assert.equal(maskPhoneNumber('+919876543210'), '+91******3210');
+    assert.equal(maskPhoneNumber(''), '');
   });
 
   it('extracts readable auth error messages from GoTrue JSON', () => {
     assert.equal(
-      extractAuthError(400, JSON.stringify({ msg: 'Invalid login credentials' })),
-      'Invalid login credentials',
+      extractAuthError(400, JSON.stringify({ msg: 'Token has expired or is invalid' })),
+      'Token has expired or is invalid',
     );
     assert.equal(
-      extractAuthError(422, JSON.stringify({ error_description: 'User already registered' })),
-      'User already registered',
+      extractAuthError(422, JSON.stringify({ error_description: 'Phone provider disabled' })),
+      'Phone provider disabled',
     );
     assert.equal(extractAuthError(500, 'not-json'), 'Sign-in failed (HTTP 500).');
   });

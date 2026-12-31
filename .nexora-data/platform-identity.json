@@ -5,10 +5,14 @@
     "role": "Founder & Creator of NEXORA AI"
   },
   "coFounder": {
-    "name": "DEVARAJU",
+    "name": "DEVADAJAJU",
     "role": "Co-Founder of NEXORA AI"
   },
-  "updatedAt": "2026-12-26T00:00:00.000Z",
-  "updatedBy": "system_seed",
+  "ceo": {
+    "name": "ADITYA VISHNU",
+    "role": "CEO of NEXORA AI"
+  },
+  "updatedAt": "2026-12-28T00:00:00.000Z",
+  "updatedBy": "b88207590@gmail.com",
   "lockedFromChat": true
 }
